@@ -511,6 +511,9 @@ class TestPool:
         assert Pool(registry, {}).connect_timeout(target) == 10
         assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"}).connect_timeout(target) == 20
         assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "ten"}).connect_timeout(target) == 10
+        assert (
+            Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "²"}).connect_timeout(target) == 10
+        )  # a digit to isdigit, no number to int
         slow = replace(target, options={**target.options, "connect_timeout": "3"})
         assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"}).connect_timeout(slow) == 3
 
