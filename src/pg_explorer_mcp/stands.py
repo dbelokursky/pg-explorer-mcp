@@ -39,6 +39,7 @@ from .db import (
     split_hosts,
 )
 from .i18n import plural, t
+from .watched import WatchedFiles
 
 DEFAULT_MAX_CONNECTIONS = 8
 DEFAULT_SOCKET_TIMEOUT_S = 10  # a dropped VPN should not hold the agent for long
@@ -165,13 +166,17 @@ class Registry:
     targets: list[Target] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    paths: list[Path] = field(default_factory=list)  # every file looked at, present or not
-    state: dict[str, tuple[int, int] | None] = field(default_factory=dict)  # mtime and size per path
+    watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))  # every file looked at, present or not
     patterns: list[str] = field(default_factory=list)  # the PG_EXPLORER_MCP_STANDS patterns the stands were chosen by
+
+    @property
+    def paths(self) -> list[Path]:
+        """Every file looked at, present or not."""
+        return self.watched.paths
 
     def changed(self) -> bool:
         """Whether any of the files looked at has changed since the registry was read."""
-        return _state(self.paths) != self.state
+        return self.watched.changed()
 
     def stands(self) -> list[str]:
         """The stands of the registry, in the order status lists them."""
@@ -329,16 +334,9 @@ def load_registry(
     if patterns is None:
         return None
     paths = list(registry_files(env) if files is None else files)
-    registry = Registry(paths=paths, state=_state(paths), patterns=list(patterns))
+    registry = Registry(watched=WatchedFiles(paths), patterns=list(patterns))
     seen: set[str] = set()
-    for path in paths:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            continue
-        except (OSError, UnicodeDecodeError) as exc:
-            registry.warnings.append(t("stands.unreadable", path=path, error=exc))
-            continue
+    for path, text in registry.watched.texts(registry.warnings, "stands.unreadable"):
         registry.files.append(str(path))
         if _PASSWORD_LINE.search(text):
             # A password written in the registry is clear text (ADR 0012); other users reading it is worse.
@@ -364,18 +362,6 @@ def load_registry(
         where = ", ".join(str(path) for path in (registry_files(env) if files is None else files))
         registry.warnings.append(t("stands.none_found", files=where))
     return registry
-
-
-def _state(paths: Sequence[Path]) -> dict[str, tuple[int, int] | None]:
-    return {str(path): _stamp(path) for path in paths}
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        found = path.stat()
-    except OSError:
-        return None
-    return found.st_mtime_ns, found.st_size
 
 
 def _readable_by_others(path: Path) -> bool:
@@ -579,7 +565,7 @@ class Pool:
             self.registry = fresh
             self._named = {target.name: target for target in fresh.targets}
             return True
-        self.registry.state = _state(self.registry.paths)  # noted: no point re-reading until the next change
+        self.registry.watched = WatchedFiles(self.registry.paths)  # noted: no point re-reading until the next change
         kept = [
             *(fresh.warnings if fresh else []),
             t("stands.reload_kept", files=", ".join(map(str, self.registry.paths))),
