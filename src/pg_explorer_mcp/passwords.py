@@ -40,6 +40,7 @@ STORE_VARIABLE = "PG_EXPLORER_MCP_PASSWORD_STORE"
 # What a registry section's password= becomes for the login of that section (stands.py).
 REGISTRY_PASSWORD = "PG_EXPLORER_MCP_REGISTRY_PASSWORD"  # noqa: S105  (the name of a variable, not a secret)
 REFRESH_S = 300  # the record is read again when this much has passed since the last reading
+RETRY_PAUSE = 0.05  # between the reads of a record being rewritten: the same instant would see the same torn record
 OFF = ("off", "no", "false", "0")
 PASSWORD_COMMAND = "python3 install.py password"  # noqa: S105  (how a password gets into the store; said in hints)
 
@@ -518,7 +519,9 @@ class SecretService:
                 raise PasswordStoreError(self._incomplete(found, named.part_count, len(parts)))
             head = found
             # A record always has a part. Without all of them, the record was rewritten between its head and
-            # its parts: the old generation is going and the head is about to name the new one. Once more.
+            # its parts: the old generation is going and the head is about to name the new one. Once more,
+            # after a moment: three reads in the same instant would see the same torn record.
+            time.sleep(RETRY_PAUSE)
         raise PasswordStoreError(self._incomplete(head, None, 0))
 
     def _parts(self, generation: str, count: int | None) -> list[str]:
