@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pg_explorer_mcp import environment
 
 
@@ -31,3 +33,16 @@ def test_the_given_environment_is_not_changed() -> None:
     env = {"PG_MCP_LANG": "ru"}
     environment.with_legacy_names(env)
     assert env == {"PG_MCP_LANG": "ru"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "found"),
+    [("5", 5), (" 7 ", 7), ("0012", 12), ("", None), ("ten", None), ("²", None), ("-5", None), ("5.5", None)],
+)
+def test_whole_reads_a_whole_number_and_nothing_else(raw: str, found: int | None) -> None:
+    """One reading of a whole-number setting for db, the budget, the entry and the pool.
+
+    "²" is no more a number than "ten" is, and a sign makes a wrong value, not a negative timeout.
+    """
+    assert environment.whole({"X": raw}, "X") == found
+    assert environment.whole({}, "X") is None

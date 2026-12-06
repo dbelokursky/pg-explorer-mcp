@@ -703,10 +703,10 @@ def _password_hint(settings: Settings, detail: str) -> str:
 
 
 def _int_setting(env: Mapping[str, str], name: str, default: int) -> int:
-    raw = env.get(name)
-    if not raw:
+    """A whole-number setting; ValueError names a wrong value, which leaves the database not configured."""
+    if not env.get(name, "").strip():
         return default
-    try:
-        return int(raw)
-    except ValueError:
-        raise ValueError(t("db.not_a_number", name=name, value=raw)) from None
+    value = environment.whole(env, name)
+    if value is None:
+        raise ValueError(t("db.not_a_number", name=name, value=env[name]))
+    return value
