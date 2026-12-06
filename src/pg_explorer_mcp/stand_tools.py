@@ -744,8 +744,7 @@ def _ask_stands(
         while thread.is_alive() and time.monotonic() < deadline:
             thread.join(max(0.0, deadline - time.monotonic()))
     late = [stand for stand in stands if stand not in answers]
-    pool.outcomes.update(dict.fromkeys(late, SKIPPED))
-    pool.current = None  # the query log names the call's stands and their outcomes, not the last login
+    pool.answered(late, SKIPPED)  # the query log names the call's stands and their outcomes, not the last login
     pool.trim()  # the connections the call opened beyond the limit, except those a late stand still uses
     return answers, late
 
