@@ -21,7 +21,7 @@ import pg8000.exceptions
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
-from pg_explorer_mcp import db, i18n, stand_tools
+from pg_explorer_mcp import compare, db, i18n, stand_tools
 from pg_explorer_mcp.budget import DEFAULT_BUDGET, fit_to_budget
 from pg_explorer_mcp.compare import (
     RELATIONS_SQL,
@@ -849,6 +849,11 @@ def test_a_left_out_schema_is_answered_with_the_schemas_of_the_stand(pool: Pool,
         tools[tool].call({"stand": "dev11", "query": "SELECT 1"})
     with pytest.raises(ToolError, match=r"^Missing argument\(s\): schema\.$"):  # no stand whose schemas to name
         tools["run_select"].call({"stands": "dev*", "query": "SELECT 1"})
+
+
+def test_an_unknown_kind_is_shown_as_the_catalog_spells_it() -> None:
+    """A kind the catalog of a newer server spells and this one does not know is no internal error."""
+    assert compare._relation_line("orders", compare.Relation(kind="X")) == "orders | X"
 
 
 class TestCompareSchema:

@@ -20,9 +20,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "src" / "pg_explorer_mcp" / "_vendor"))  # the driver ships with the server
 
+import _path  # noqa: F401,E402  (the package and its driver on sys.path: the scripts run by a plain python3)
 import pg8000.exceptions  # noqa: E402
 import pg8000.native  # noqa: E402
 

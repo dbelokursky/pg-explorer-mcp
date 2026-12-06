@@ -287,6 +287,10 @@ class Database:
             return t("db.not_configured", error=self._config_error)
         return self.settings.describe()
 
+    def log_context(self) -> dict[str, str]:
+        """One database has no stand to name: the query log says nothing more of it (the pool of many stands does)."""
+        return {}
+
     def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
         """Run exactly one statement in a transaction of its own; :name placeholders take values from params."""
         with self._turn():

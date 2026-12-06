@@ -63,6 +63,10 @@ class LogSource(Protocol):
         """Whose login the line names: None when no database answers."""
         ...
 
+    def log_context(self) -> dict[str, str]:
+        """What else the line names: the stand and schema on a server with many stands; nothing for one database."""
+        ...
+
 
 @dataclass(frozen=True)
 class Mark:
@@ -117,7 +121,7 @@ class QueryLog:
             "python": platform.python_version(),  # which Python the group runs: what a newer minimum would cost
             "role": settings.user if settings else None,
             "database": settings.database if settings else None,
-            **getattr(db, "log_context", dict)(),  # the stand and schema, on a server with many stands
+            **(db.log_context() if db else {}),  # the stand and schema, on a server with many stands
             "tool": tool,
             "arguments": arguments,
             "outcome": outcome,

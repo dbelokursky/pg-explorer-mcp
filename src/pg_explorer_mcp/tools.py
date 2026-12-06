@@ -770,12 +770,14 @@ def describe_table(db: Database, table: Any, schema: Any, glossary: Glossary | N
         lines.append(f"  {line}")
     constraints = db.query(CONSTRAINTS_SQL, oid=oid)
     _section(lines, t("describe.constraints"), (f"{name}: {shorten(definition)}" for name, definition in constraints))
-    referenced_by = db.query(REFERENCED_BY_SQL, oid=oid, limit=REFERENCED_BY_LIMIT)
+    referenced_by = db.query(REFERENCED_BY_SQL, oid=oid, limit=REFERENCED_BY_LIMIT + 1)
     _section(
         lines,
         t("describe.referenced_by"),
-        (f"{source}: {shorten(definition)}" for source, definition in referenced_by),
+        (f"{source}: {shorten(definition)}" for source, definition in referenced_by[:REFERENCED_BY_LIMIT]),
     )
+    if len(referenced_by) > REFERENCED_BY_LIMIT:
+        lines.append(t("describe.more", limit=REFERENCED_BY_LIMIT))  # said, as list_tables says it
     indexes = db.query(INDEXES_SQL, oid=oid)
     _section(lines, t("describe.indexes"), (shorten(definition) for (definition,) in indexes))
     return lines

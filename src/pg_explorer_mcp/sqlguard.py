@@ -49,6 +49,8 @@ FORBIDDEN_FUNCTIONS: dict[str, str] = {
     "pg_promote": "administers",
     "pg_backup_start": "administers",
     "pg_backup_stop": "administers",
+    "pg_backup_pause": "administers",
+    "pg_backup_resume": "administers",
     "pg_log_backend_memory_contexts": "signals",
     "pg_logical_emit_message": "wal",
     "pg_import_system_collations": "catalog",
@@ -58,6 +60,7 @@ FORBIDDEN_FUNCTIONS: dict[str, str] = {
     "pg_sleep": "sleeps",
     "pg_sleep_for": "sleeps",
     "pg_sleep_until": "sleeps",
+    "pg_stat_statements_reset": "resets_stats",
 }
 
 FORBIDDEN_PREFIXES: tuple[tuple[str, str], ...] = (

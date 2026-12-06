@@ -9,7 +9,18 @@ import pytest
 
 from pg_explorer_mcp import tools
 from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError
-from pg_explorer_mcp.tools import PROFILES, SEARCH_LIMIT, Tool, ToolError, build_tools, missing_table_hint, query_hint
+from pg_explorer_mcp.tools import (
+    FIND_RELATION_SQL,
+    PROFILES,
+    REFERENCED_BY_LIMIT,
+    REFERENCED_BY_SQL,
+    SEARCH_LIMIT,
+    Tool,
+    ToolError,
+    build_tools,
+    missing_table_hint,
+    query_hint,
+)
 from tests.helpers import ROOT
 
 TABLE = ("sales", "orders", "r", 1200, "Заказы клиентов", None, None, None, None)
@@ -33,6 +44,37 @@ class CannedDatabase(Database):
 def search(db: Database, **arguments: object) -> list[str]:
     tool = {tool.name: tool for tool in build_tools(db, str(ROOT))}["search_schema"]
     return tool.call(arguments).splitlines()
+
+
+class KeyedDatabase(Database):
+    """Answers each catalog query with its own rows, as describe_table asks for one after another."""
+
+    def __init__(self, answers: dict[str, list[Sequence[Any]]]) -> None:
+        super().__init__({"PGPORT": "not-a-number"})
+        self.answers = answers
+        self.limits: list[int | None] = []
+
+    def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
+        self.limits.append(params.get("limit"))
+        return self.answers.get(sql, [])
+
+
+def test_describe_table_says_when_more_tables_reference_it_than_it_lists() -> None:
+    """list_tables says "... more"; the referencing tables were cut at their limit in silence."""
+    db = KeyedDatabase(
+        {
+            FIND_RELATION_SQL: [(7, "public", "orders", "r", 1200, None)],
+            REFERENCED_BY_SQL: [
+                (f"src{number}", "FOREIGN KEY (order_id) REFERENCES orders(id)")
+                for number in range(REFERENCED_BY_LIMIT + 1)
+            ],
+        }
+    )
+    tool = {tool.name: tool for tool in build_tools(db, str(ROOT))}["describe_table"]
+    lines = tool.call({"table": "orders"}).splitlines()
+    assert sum(line.startswith("  src") for line in lines) == REFERENCED_BY_LIMIT
+    assert lines[-1] == f"... more than {REFERENCED_BY_LIMIT} referencing tables"
+    assert REFERENCED_BY_LIMIT + 1 in db.limits  # one row more is asked for, to know that there are more
 
 
 def test_every_profile_can_search_because_it_shows_no_data() -> None:

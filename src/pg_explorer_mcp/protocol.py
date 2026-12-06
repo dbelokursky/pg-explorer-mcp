@@ -78,7 +78,6 @@ class Server:
         self._tools = {tool.name: tool for tool in tools}
         self._order = [tool.name for tool in tools]
         self._info = {"name": name, "version": version}
-        self.protocol_version: str | None = None
         self._legacy: dict[str, Handler] = {
             "initialize": self._initialize,
             "ping": lambda _params: {},
@@ -159,17 +158,17 @@ class Server:
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
-        self.protocol_version = negotiate_protocol_version(requested)
+        version = negotiate_protocol_version(requested)
         client = params.get("clientInfo")
         client_name = client.get("name") if isinstance(client, dict) else None
         log.info(
             "initialize from %s: asked for %s, answering %s",
             client_name or "unknown client",
             requested,
-            self.protocol_version,
+            version,
         )
         return {
-            "protocolVersion": self.protocol_version,
+            "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": self._info,
             "instructions": self._instructions or t("server.instructions"),
