@@ -2,12 +2,14 @@
 """What a release needs checked: the version, the release notes and the archive.
 
     python3 scripts/release.py version [--tag v0.7.0]   the version, once every file that holds it agrees
+    python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]   write the version everywhere, open a new Unreleased
     python3 scripts/release.py notes                    the CHANGELOG.md section of that version
     python3 scripts/release.py check pg-explorer-mcp-0.7.0.zip   unpack the archive and start the server from it
 
 .github/workflows/release.yml runs these when a tag is pushed. The version lives in pyproject.toml,
-src/pg_explorer_mcp/__init__.py, both extension manifests and the first versioned heading of CHANGELOG.md
-(tests/test_version.py keeps them in step), and the tag must be v<version>. The check does what a
+src/pg_explorer_mcp/__init__.py, both extension manifests, uv.lock and the first versioned heading of
+CHANGELOG.md (tests/test_version.py keeps them in step), and the tag must be v<version>; `bump` writes them
+all at once. The check does what a
 user without git does: unpacks the archive on its own, away from the checkout, and runs
 `install.py --check` from the folder against a port where nothing listens. The server must start
 from the archive's copy of the code, name that folder as its home and report the database as
@@ -17,6 +19,7 @@ unavailable, the way tests/test_install.py expects of a checkout.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -33,6 +36,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from pg_explorer_mcp.protocol import SUPPORTED_PROTOCOL_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFESTS = ("gigacode-extension.json", "qwen-extension.json")
+READMES = ("README.md", "README.ru.md")  # the status example in each names the version
+UNRELEASED = "## Не выпущено"
 # The archive unpacks into this folder whatever the version: an update replaces the folder, and the
 # path in the agent settings and the extension link stay valid. 0.8.0 renamed it once, from pg-mcp (ADR 0007).
 FOLDER = "pg-explorer-mcp"
@@ -60,7 +66,10 @@ TIMEOUT_S = 120
 
 
 def versions(root: Path = ROOT) -> dict[str, str]:
-    """The version each file declares; for CHANGELOG.md, its first versioned heading."""
+    """The version each file declares; for CHANGELOG.md, its first versioned heading.
+
+    uv.lock is read when it is there: a tree made for the tests has none, a checkout always does.
+    """
     found = {
         "pyproject.toml": _first(root / "pyproject.toml", r'^version = "([^"]+)"'),
         "src/pg_explorer_mcp/__init__.py": _first(
@@ -68,8 +77,10 @@ def versions(root: Path = ROOT) -> dict[str, str]:
         ),
         "CHANGELOG.md": _first(root / "CHANGELOG.md", r"^## (\d+\.\d+\.\d+)(?=\s)"),
     }
-    for manifest in ("gigacode-extension.json", "qwen-extension.json"):
+    for manifest in MANIFESTS:
         found[manifest] = str(json.loads((root / manifest).read_text(encoding="utf-8"))["version"])
+    if (root / "uv.lock").exists():
+        found["uv.lock"] = _first(root / "uv.lock", r'name = "pg-explorer-mcp"\nversion = "([^"]+)"')
     return found
 
 
@@ -78,6 +89,63 @@ def _first(path: Path, pattern: str) -> str:
     if match is None:
         raise ValueError(f"no version in {path}")
     return match.group(1)
+
+
+def bump(version: str, root: Path = ROOT, *, date: str | None = None, lock: bool = True) -> list[str]:
+    """Write the version into every file that holds it and open a new Unreleased section; the files written.
+
+    Nothing is written when the files do not agree on one version now, when the version is not X.Y.Z,
+    or when CHANGELOG.md has no Unreleased section to become the release's: ValueError says why then.
+    With lock, uv lock runs after, so that uv.lock is what uv itself would write.
+    """
+    found = versions(root)
+    current = found["pyproject.toml"]
+    problems = [] if re.fullmatch(r"\d+\.\d+\.\d+", version) else [f"the version must be X.Y.Z, not {version}"]
+    problems += [
+        f"{name} says {other}, pyproject.toml says {current}" for name, other in found.items() if other != current
+    ]
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    if not re.search(rf"^{UNRELEASED}\s*$", changelog, re.MULTILINE):
+        problems.append(f"CHANGELOG.md has no `{UNRELEASED}` section to become {version}")
+    if problems:
+        raise ValueError("\n".join(problems))
+    day = date or datetime.date.today().isoformat()
+    written = [
+        _rewrite(root / "pyproject.toml", r'^version = "[^"]+"', f'version = "{version}"'),
+        _rewrite(
+            root / "src" / "pg_explorer_mcp" / "__init__.py", r'^__version__ = "[^"]+"', f'__version__ = "{version}"'
+        ),
+    ]
+    written += [_rewrite(root / manifest, r'"version": "[^"]+"', f'"version": "{version}"') for manifest in MANIFESTS]
+    if "uv.lock" in found:
+        written.append(
+            _rewrite(root / "uv.lock", r'(name = "pg-explorer-mcp"\nversion = ")[^"]+"', rf'\g<1>{version}"')
+        )
+    written += [
+        name
+        for name in READMES
+        if (root / name).exists()
+        and _rewrite(root / name, f"pg-explorer-mcp {current}", f"pg-explorer-mcp {version}", count=1) is not None
+    ]
+    # The Unreleased heading becomes the release's, and an empty Unreleased opens above it for what comes next.
+    text = changelog.replace(UNRELEASED, f"{UNRELEASED}\n\n## {version} — {day}", 1)
+    (root / "CHANGELOG.md").write_text(text, encoding="utf-8")
+    written.append("CHANGELOG.md")
+    if lock:
+        proc = subprocess.run(["uv", "lock"], cwd=root, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)  # noqa: S607
+        if proc.returncode != 0:
+            raise ValueError(f"uv lock failed after the bump, the files are written: {proc.stderr.strip()}")
+    return [name for name in written if name is not None]
+
+
+def _rewrite(path: Path, pattern: str, replacement: str, *, count: int = 0) -> str | None:
+    """Replace pattern in the file; its name when something changed, None when there was nothing to change."""
+    text = path.read_text(encoding="utf-8")
+    found = re.sub(pattern, replacement, text, count=count, flags=re.MULTILINE)
+    if found == text:
+        return None
+    path.write_text(found, encoding="utf-8")
+    return path.name
 
 
 def notes(version: str, changelog: Path = ROOT / "CHANGELOG.md") -> str | None:
@@ -194,6 +262,18 @@ def _notes(root: Path) -> int:
     return 0
 
 
+def _bump(version: str, date: str | None, root: Path, *, lock: bool = True) -> int:
+    try:
+        written = bump(version, root, date=date, lock=lock)
+    except ValueError as exc:
+        for problem in str(exc).splitlines():
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
+    for name in written:
+        print(f"written {name}")
+    return 0
+
+
 def _check(archive: Path) -> int:
     problems = check(archive)
     for problem in problems:
@@ -203,8 +283,8 @@ def _check(archive: Path) -> int:
     return 1 if problems else 0
 
 
-def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
-    """What a release needs: version, notes, the archive — one command per argument."""
+def main(argv: Sequence[str] | None = None, root: Path = ROOT, *, lock: bool = True) -> int:
+    """What a release needs: version, bump, notes, the archive — one command per argument."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")  # paths in the output may not fit a narrow console code page
@@ -212,12 +292,17 @@ def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     version_command = commands.add_parser("version", help="print the version once every file that holds it agrees")
     version_command.add_argument("--tag", help="the release tag, which must be v<version>")
+    bump_command = commands.add_parser("bump", help="write the version into every file that holds it")
+    bump_command.add_argument("version", help="X.Y.Z")
+    bump_command.add_argument("--date", help="the release date for the CHANGELOG heading, YYYY-MM-DD; today by default")
     commands.add_parser("notes", help="print the CHANGELOG.md section of the version")
     check_command = commands.add_parser("check", help="unpack the archive and start the server from it")
     check_command.add_argument("archive", type=Path)
     args = parser.parse_args(argv)
     if args.command == "version":
         return _version(args.tag, root)
+    if args.command == "bump":
+        return _bump(args.version, args.date, root, lock=lock)
     if args.command == "notes":
         return _notes(root)
     return _check(args.archive)

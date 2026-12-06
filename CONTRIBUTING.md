@@ -144,9 +144,11 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 
 ## Выпуск
 
-1. Ветка `release/X.Y.Z` от `develop`: новая версия в `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`,
-   обоих манифестах расширения и в примере `status` обоих README, раздел «Не выпущено» в `CHANGELOG.md`
-   становится `## X.Y.Z — дата`. `python3 scripts/release.py version` печатает версию, когда все файлы согласны.
+1. Ветка `release/X.Y.Z` от `develop`: `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]` пишет новую
+   версию в `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, оба манифеста расширения, `uv.lock` (затем
+   `uv lock`) и в пример `status` обоих README, а раздел «Не выпущено» в `CHANGELOG.md` становится
+   `## X.Y.Z — дата`, и сверху открывается новый пустой «Не выпущено». `python3 scripts/release.py version`
+   печатает версию, когда все файлы согласны.
 2. PR в `develop`, затем PR `develop` → `main`. Если с прошлого выпуска менялась выгрузка в
    инструменты БД (`src/pg_explorer_mcp/exports.py`), откройте её результат в DataGrip и в VS Code с
    расширениями PostgreSQL и SQLTools на машине, где они есть: CI проверяет только psql и pgAdmin.

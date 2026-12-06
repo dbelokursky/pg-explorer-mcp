@@ -80,6 +80,8 @@ ignore = [
 # The glossary docstring holds a Russian example of the file format on purpose.
 "src/pg_explorer_mcp/glossary.py" = ["RUF002"]
 "scripts/**" = ["T201", "S603"]
+# The heading of the unreleased section is Russian: the Cyrillic letters there are the point, not a trick.
+"scripts/release.py" = ["RUF001"]
 
 [tool.ruff.format]
 docstring-code-format = true
