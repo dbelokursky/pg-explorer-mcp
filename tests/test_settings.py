@@ -13,7 +13,7 @@ import pg8000.exceptions
 import pytest
 
 from pg_explorer_mcp import db, passwords
-from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError, Settings
+from pg_explorer_mcp.db import Database, DatabaseUnavailableError, Endpoint, QueryFailedError, Settings
 from pg_explorer_mcp.passwords import read_pgpass
 
 
@@ -349,3 +349,50 @@ class TestSeveralHosts:
             Database({"PGUSER": "app", "PGPASSFILE": os.devnull, "PGHOST": "h1,h2"}).server_info()
         assert caught.value.host_down is True
         assert str(caught.value).count("Nothing accepts connections") == 2
+
+
+class TestConnectFailure:
+    """One place says what a failure to connect means, with the shape of the exception the driver gives (ADR 0001)."""
+
+    ENDPOINT = Endpoint("db.example", 5432, None, None)
+
+    def settings(self) -> Settings:
+        return Settings.from_env({"PGUSER": "app", "PGPASSFILE": os.devnull})
+
+    def test_a_scram_login_without_a_password_fails_on_none_decode_and_is_explained(self) -> None:
+        failure = db.connect_failure(
+            AttributeError("'NoneType' object has no attribute 'decode'"), self.settings(), self.ENDPOINT
+        )
+        assert failure is not None
+        assert failure.host_down is False
+        assert "Set the password with" in str(failure)
+
+    def test_the_same_error_with_a_password_set_is_the_drivers_own_bug(self) -> None:
+        endpoint = Endpoint("db.example", 5432, "s3cret", passwords.STORE)
+        assert db.connect_failure(AttributeError("boom"), self.settings(), endpoint) is None
+
+    def test_no_answer_and_a_dropped_connection_are_told_apart(self) -> None:
+        settings = self.settings()
+        refused = db.connect_failure(ConnectionRefusedError(61, "Connection refused"), settings, self.ENDPOINT)
+        dropped = db.connect_failure(RuntimeError("network error"), settings, self.ENDPOINT)
+        assert refused is not None
+        assert refused.host_down is True  # nothing answered: no other login on this host will do either
+        assert "Nothing accepts connections" in str(refused)
+        assert dropped is not None
+        assert dropped.host_down is False  # the host answered: it closed the connection, usually over a password
+        assert "closed it during the login" in str(dropped)
+
+    @pytest.mark.parametrize(
+        ("exc", "fragment"),
+        [
+            (socket.gaierror(8, "nodename nor servname"), "cannot be resolved"),
+            (socket.timeout("timed out"), "timed out"),
+            (RuntimeError({"C": "3D000", "M": "database missing"}), "does not exist"),
+            (RuntimeError({"C": "28000", "M": "no pg_hba.conf entry"}), "refused"),
+            (ssl.SSLError("SSL handshake failed"), "TLS"),
+        ],
+    )
+    def test_the_servers_answers_are_named_by_their_kind(self, exc: Exception, fragment: str) -> None:
+        failure = db.connect_failure(exc, self.settings(), self.ENDPOINT)
+        assert failure is not None
+        assert fragment in str(failure)
