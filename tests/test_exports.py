@@ -668,10 +668,33 @@ class TestPreviewAndWrite:
         with pytest.raises(ExportRefusedError) as caught:
             exports.write(Export("datagrip", [], [(first, "one\n"), (second, "two\n")], "next step"))
         assert str(caught.value).splitlines() == [
-            f"written {first}",
             f"cannot replace {second}: the file is in use. It is left as it was.",
+            "The files written before it were put back as they were: nothing was written.",
         ]
         assert second.read_text(encoding="utf-8") == "old\n"
+        assert not first.exists()  # a new file, taken back: the tool is as it was
+        assert [child.name for child in tmp_path.iterdir()] == ["dataSources.local.xml"]
+
+    def test_a_file_that_was_there_is_put_back_as_it_was_when_a_later_one_cannot_be_replaced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first, second = tmp_path / "dataSources.xml", tmp_path / "dataSources.local.xml"
+        first.write_text("old first\n", encoding="utf-8")
+        second.write_text("old second\n", encoding="utf-8")
+        replace = Path.replace
+
+        def busy(self: Path, target: Path) -> Path:
+            if Path(target) == second and user_files.NEW in self.name:
+                raise PermissionError("the file is in use")
+            return replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", busy)
+        with pytest.raises(ExportRefusedError, match="nothing was written"):
+            exports.write(Export("datagrip", [], [(first, "one\n"), (second, "two\n")], ""))
+        assert (first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")) == (
+            "old first\n",
+            "old second\n",
+        )
         assert sorted(child.name for child in tmp_path.iterdir()) == ["dataSources.local.xml", "dataSources.xml"]
 
     def test_a_file_that_cannot_be_written_changes_nothing(self, tmp_path: Path) -> None:

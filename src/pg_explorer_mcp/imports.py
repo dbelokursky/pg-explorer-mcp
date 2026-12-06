@@ -23,7 +23,7 @@ from .clients import app_data
 from .db import split_hosts
 from .i18n import t
 from .stands import Target, export_uuid, exported_sections, parse_service_file
-from .user_files import discard, place, stage, unplace
+from .user_files import discard, stage, staged_write
 
 # DBeaver encrypts credentials-config.json with this key unless the user turned on its secure storage.
 DBEAVER_KEY = bytes.fromhex("babb4a9f774ab853c96c2d653dfe544a")
@@ -514,21 +514,23 @@ def write(result: Plan, registry_file: Path, store: passwords.Passwords | None, 
         staged = stage(registry_file, registry_text)
     except OSError as exc:
         raise ImportRefusedError(t("import.cannot_write", path=exc.filename or registry_file, error=exc)) from exc
-    try:
-        backup = place(staged, owner_only=True)
-    except OSError as exc:
-        discard([staged])
-        raise ImportRefusedError(t("import.cannot_place", path=registry_file, error=exc)) from exc
-    lines = [t("import.written", path=registry_file)]
-    if backup is not None:
-        lines = [t("import.written_backup", path=registry_file, backup=backup)]
-    if result.passwords and store is not None:
+    lines: list[str] = []
+    with staged_write() as files:
         try:
-            store.put(result.passwords)
-        except passwords.PasswordStoreError as exc:
-            unplace(staged, backup)  # a registry whose stands have no passwords would mislead: back as it was
-            raise ImportRefusedError(t("import.passwords_not_stored", error=exc)) from exc
-        lines.append(t("import.passwords_stored", count=len(result.passwords), store=store.label))
+            backup = files.place(staged, owner_only=True)
+        except OSError as exc:
+            discard([staged])
+            raise ImportRefusedError(t("import.cannot_place", path=registry_file, error=exc)) from exc
+        lines = [t("import.written", path=registry_file)]
+        if backup is not None:
+            lines = [t("import.written_backup", path=registry_file, backup=backup)]
+        if result.passwords and store is not None:
+            try:
+                store.put(result.passwords)
+            except passwords.PasswordStoreError as exc:
+                # A registry whose stands have no passwords would mislead: the block takes it back, as it was.
+                raise ImportRefusedError(t("import.passwords_not_stored", error=exc)) from exc
+            lines.append(t("import.passwords_stored", count=len(result.passwords), store=store.label))
     return lines
 
 

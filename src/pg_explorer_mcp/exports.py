@@ -26,7 +26,7 @@ from .i18n import plural, t
 from .imports import ImportRefusedError, dbeaver_workspace, read_dbeaver
 from .passwords import pgpass_path
 from .stands import EXPORT_MARKS, EXPORTED, Target, export_uuid, load_registry, registry_files, summarize
-from .user_files import Staged, discard, place, stage
+from .user_files import Staged, discard, stage, staged_write
 
 # This file and the ids of the connections keep the name pg-mcp: DBeaver and VS Code tie a user's own
 # settings of a connection to them, and a new name would make the next export start over (ADR 0007).
@@ -638,15 +638,22 @@ def write(export: Export) -> list[str]:
         discard(staged)
         raise ExportRefusedError(t("import.cannot_write", path=path, error=exc)) from exc
     lines: list[str] = []
-    for number, (path, real, temporary) in enumerate(staged):
-        try:
-            backup = place((path, real, temporary))
-        except OSError as exc:
-            discard(staged[number:])
-            raise ExportRefusedError("\n".join([*lines, t("export.cannot_place", path=path, error=exc)])) from exc
-        lines.append(
-            t("import.written", path=path) if backup is None else t("import.written_backup", path=path, backup=backup)
-        )
+    with staged_write() as files:
+        for number, one in enumerate(staged):
+            try:
+                backup = files.place(one)
+            except OSError as exc:
+                discard(staged[number:])
+                said = [t("export.cannot_place", path=one[0], error=exc)]
+                if number:  # the files placed before it were taken back by the block: as the promise says
+                    said.append(t("export.taken_back"))
+                raise ExportRefusedError("\n".join(said)) from exc
+            path = one[0]
+            lines.append(
+                t("import.written", path=path)
+                if backup is None
+                else t("import.written_backup", path=path, backup=backup)
+            )
     return [*lines, export.next_step]
 
 

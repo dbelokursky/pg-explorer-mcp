@@ -782,6 +782,7 @@ EN: dict[str, str] = {
     "export.nothing_new": "{tool} has all of these connections already; nothing to write",
     "export.dry_run": "This was a preview, nothing was written. Add --write to write the files.",
     "export.cannot_place": "cannot replace {path}: {error}. It is left as it was.",
+    "export.taken_back": "The files written before it were put back as they were: nothing was written.",
     "export.help.pgpass": (
         "also write the passwords of these connections into the libpq password file, in clear: for psql, "
         "which reads no other store"
@@ -1553,6 +1554,7 @@ RU: dict[str, str] = {
     "export.nothing_new": "в {tool} все эти подключения уже есть, записывать нечего",
     "export.dry_run": "Это был предпросмотр, ничего не записано. Добавьте --write, чтобы записать файлы.",
     "export.cannot_place": "не удалось заменить {path}: {error}. Файл остался прежним.",
+    "export.taken_back": "Записанные до него файлы возвращены как были: ничего не записано.",
     "export.help.pgpass": (
         "заодно записать пароли этих подключений в файл паролей libpq открытым текстом — ради psql, "
         "который другого хранилища не читает"

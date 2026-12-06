@@ -138,6 +138,42 @@ def discard(staged: Sequence[Staged]) -> None:
             temporary.unlink()
 
 
+class Placements:
+    """What a command placed, in order, to take back in the reverse order when a later step fails."""
+
+    def __init__(self) -> None:
+        self.placed: list[tuple[Staged, Path | None]] = []
+
+    def place(self, staged: Staged, *, owner_only: bool = False) -> Path | None:
+        """Put a staged text in place of its file, and remember it: the dated copy, or None when the file is new."""
+        backup = place(staged, owner_only=owner_only)
+        self.placed.append((staged, backup))
+        return backup
+
+    def take_back(self) -> None:
+        """Undo every placement, the last first: what cannot be undone is left, the dated copy is the way back."""
+        for staged, backup in reversed(self.placed):
+            unplace(staged, backup)
+        self.placed.clear()
+
+
+@contextlib.contextmanager
+def staged_write() -> Iterator[Placements]:
+    """Several files changed as one: when the block fails, every file it placed is taken back, the last first.
+
+    A command that writes a registry and then a password store, or the files of one tool one after
+    another, keeps its promise of "nothing was written" with this alone: what the block placed through
+    the Placements goes back when the block raises, whatever it raises. What the block staged and did
+    not place is its own to discard, as before.
+    """
+    placements = Placements()
+    try:
+        yield placements
+    except BaseException:
+        placements.take_back()
+        raise
+
+
 # --- one command at a time ----------------------------------------------------------------------------
 
 
