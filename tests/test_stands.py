@@ -582,6 +582,16 @@ def tools(pool: Pool) -> dict[str, Tool]:
 class TestOfflineTools:
     """The stand tools with every stand unreachable: routing and messages, no database needed."""
 
+    def test_a_tool_keeps_its_name_and_its_description_in_both_modes(self, pool: Pool) -> None:
+        """The two builders used to carry a copy each of every title and description: the texts are one table now."""
+        one = by_name(build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="analyst"))
+        many = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        assert set(many) - set(one) == {"list_schemas", "compare_schema"}  # the tools only a server with stands has
+        for name, tool in many.items():
+            if name in one:
+                assert tool.title == one[name].title, name
+                assert tool.description.startswith(one[name].description), name  # status adds a note on stands
+
     @pytest.mark.parametrize("profile", list(PROFILES))
     def test_every_profile_has_the_stand_tools_right_after_the_tools_they_follow(
         self, pool: Pool, profile: str
