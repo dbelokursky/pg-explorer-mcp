@@ -51,8 +51,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import client_smoke  # the throwaway home with the password in a pass file, as the smoke check makes it
-import demo  # the demo database: its names, and a connection to count the orders again
+import _path  # noqa: F401  (the package and its driver on sys.path, before client_smoke and demo import pg8000)
+import client_smoke
+import demo
 import pg8000.exceptions
 
 from pg_explorer_mcp import environment
