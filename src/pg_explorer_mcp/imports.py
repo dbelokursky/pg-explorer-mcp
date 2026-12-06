@@ -20,9 +20,9 @@ from urllib.parse import parse_qsl, unquote_plus
 from . import passwords
 from .aes import decrypt_cbc
 from .clients import app_data
-from .db import split_hosts
+from .db import join_hosts, split_hosts
 from .i18n import t
-from .stands import Target, export_uuid, exported_sections, parse_service_file
+from .stands import SECTION_PART, Target, export_uuid, exported_sections, parse_service_file
 from .user_files import discard, stage, staged_write
 
 # DBeaver encrypts credentials-config.json with this key unless the user turned on its secure storage.
@@ -32,7 +32,6 @@ DATAGRIP_DRIVER = "postgresql"  # the driver-ref of a PostgreSQL data source in 
 JDBC_URL = re.compile(r"jdbc:postgresql://([^/?]*)/?([^?]*)\??(.*)", re.DOTALL)  # hosts, database, parameters
 _IDE_FOLDER = re.compile(r"([A-Za-z]+)(\d{4})\.(\d+)")  # the settings of one version of an IDE: DataGrip2026.2
 DEFAULT_STAND_PATTERN = r"(dev|ift)[-_ ]?\d+"  # letters, then a number, with or without a separator between
-_NAME = re.compile(r"[A-Za-z0-9_$-]+")  # what a part of a stand.database.schema section may hold
 _SEPARATORS = re.compile(r"[-_ ]+")  # what a stand the pattern found loses: DEV-27 is the stand dev27
 _NAME_WORD = re.compile(r"[a-z0-9_$]+")  # the words of a connection name that may make a stand name
 
@@ -157,7 +156,7 @@ def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str]
     database = (match.group(2) if match else "") or database
     if not pairs:
         return "", port or "5432", database
-    return (*_hosts_and_ports(pairs), database)
+    return (*join_hosts(pairs), database)
 
 
 def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
@@ -176,12 +175,6 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
         else:
             pairs.append((item, default_port))
     return [(name[1:-1] if name.startswith("[") and name.endswith("]") else name, number) for name, number in pairs]
-
-
-def _hosts_and_ports(pairs: Sequence[tuple[str, str]]) -> tuple[str, str]:
-    """The hosts as a libpq list, with one port for all of them or, when they differ, a port for each."""
-    numbers = [number for _, number in pairs]
-    return ",".join(name for name, _ in pairs), numbers[0] if len(set(numbers)) == 1 else ",".join(numbers)
 
 
 def dbeaver_tunnel(configuration: Mapping[str, object]) -> str | None:
@@ -343,7 +336,7 @@ def jdbc_address(url: str) -> tuple[str, str, str, dict[str, str]]:
     if match is None:
         return "", "5432", "", {}
     pairs = _endpoints(match.group(1), "5432")
-    host, port = _hosts_and_ports(pairs) if pairs else ("", "5432")
+    host, port = join_hosts(pairs) if pairs else ("", "5432")
     return host, port, unquote_plus(match.group(2)), dict(parse_qsl(match.group(3)))
 
 
@@ -452,7 +445,7 @@ def _problem(connection: Connection, stand: str | None) -> str | None:
     if stand is None:
         return t("import.no_stand")
     for part in (stand, connection.database, connection.user):
-        if not _NAME.fullmatch(part):
+        if not SECTION_PART.fullmatch(part):
             return t("import.bad_name", part=part)
     return None
 

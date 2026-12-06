@@ -22,10 +22,21 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape, quoteattr
 
 from .clients import app_data
+from .db import join_hosts
 from .i18n import plural, t
 from .imports import ImportRefusedError, dbeaver_workspace, read_dbeaver
 from .passwords import pgpass_path
-from .stands import EXPORT_MARKS, EXPORTED, Target, export_uuid, load_registry, registry_files, summarize
+from .stands import (
+    EXPORT_MARKS,
+    EXPORTED,
+    Target,
+    export_uuid,
+    load_registry,
+    registry_files,
+    section_label,
+    section_name,
+    summarize,
+)
 from .user_files import Staged, discard, stage, staged_write
 
 # This file and the ids of the connections keep the name pg-mcp: DBeaver and VS Code tie a user's own
@@ -61,12 +72,12 @@ class Connection:
     @property
     def label(self) -> str:
         """Stand / database / schema, as exports name the section."""
-        return f"{self.stand} / {self.database} / {self.schema}"
+        return section_label(self.stand, self.database, self.schema)
 
     @property
     def key(self) -> str:
         """The registry's name of the section: stand.database.schema."""
-        return f"{self.stand}.{self.database}.{self.schema}"
+        return section_name(self.stand, self.database, self.schema)
 
     def uid(self) -> str:
         """The stable id of this connection in every exported tool."""
@@ -107,13 +118,12 @@ def connection(target: Target) -> Connection:
 
 def host_list(item: Connection) -> str:
     """The hosts separated by commas, as libpq takes them in host= and PGHOST."""
-    return ",".join(host for host, _ in item.hosts)
+    return join_hosts(item.hosts)[0]
 
 
 def port_list(item: Connection) -> str:
     """One port when every host has the same, else one per host, as libpq takes them in port= and PGPORT."""
-    ports = [str(port) for _, port in item.hosts]
-    return ports[0] if len(set(ports)) == 1 else ",".join(ports)
+    return join_hosts(item.hosts)[1]
 
 
 def one_port(item: Connection) -> tuple[str, int]:

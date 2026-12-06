@@ -32,7 +32,15 @@ from pg_explorer_mcp.compare import (
     differences,
     read_structure,
 )
-from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError, Settings, time_budget
+from pg_explorer_mcp.db import (
+    Database,
+    DatabaseUnavailableError,
+    QueryFailedError,
+    Settings,
+    join_hosts,
+    split_hosts,
+    time_budget,
+)
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.querylog import QueryLog
 from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS, STAND_PROFILES, build_stand_tools
@@ -480,6 +488,13 @@ class TestRegistry:
 )
 def test_summarize_folds_numbered_runs(stands: list[str], text: str) -> None:
     assert summarize(stands) == text
+
+
+def test_join_hosts_writes_what_split_hosts_reads() -> None:
+    """One rule for the host and port lists, next to the rule that reads them: the import and the export agree."""
+    assert join_hosts([("h1", 5432), ("h2", "5432")]) == ("h1,h2", "5432")  # one port for all of them
+    assert join_hosts([("h1", 6544), ("h2", 6545)]) == ("h1,h2", "6544,6545")  # one per host
+    assert split_hosts(*join_hosts([("h1", 6544), ("h2", 6545)])) == [("h1", 6544), ("h2", 6545)]
 
 
 class TestCall:
