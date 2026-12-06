@@ -123,7 +123,9 @@ def _surroundings(env: Mapping[str, str], warnings: list[str]) -> tuple[Glossary
 
 def _whole(env: Mapping[str, str], variable: str, default: int) -> int:
     raw = env.get(variable, "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+    return (
+        int(raw) if raw.isdecimal() and int(raw) > 0 else default
+    )  # isdecimal: "²" is a digit to isdigit, and no number to int
 
 
 def _lines(source: BinaryIO) -> Iterator[bytes]:

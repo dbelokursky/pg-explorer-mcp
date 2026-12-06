@@ -630,12 +630,12 @@ class Pool:
     def connect_timeout(self, target: Target) -> int:
         """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
         raw = target.env(self._env)["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"]
-        return int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_SOCKET_TIMEOUT_S
+        return int(raw) if raw.isdecimal() and int(raw) > 0 else DEFAULT_SOCKET_TIMEOUT_S
 
     def statement_timeout(self, target: Target) -> int:
         """Seconds a statement on the target may run before PostgreSQL stops it, rounded up."""
         raw = target.env(self._env).get("PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS", "")
-        milliseconds = int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
+        milliseconds = int(raw) if raw.isdecimal() and int(raw) > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
         return -(-milliseconds // 1000)
 
 
@@ -685,7 +685,7 @@ def _target(name: str, options: dict[str, str], source: str, warnings: list[str]
             continue
         # port may list one port per host, as libpq takes it: host=h1,h2 with port=6544,6545
         numbers = options[option].split(",") if option == "port" else [options[option]]
-        if not all(number.strip().isdigit() for number in numbers):
+        if not all(number.strip().isdecimal() for number in numbers):
             warnings.append(t("stands.bad_number", name=name, path=source, option=option, value=options[option]))
             return None
     try:

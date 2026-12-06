@@ -13,7 +13,7 @@ import pg8000.exceptions
 import pytest
 
 from pg_explorer_mcp import db, passwords
-from pg_explorer_mcp.db import Database, DatabaseUnavailableError, Settings
+from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError, Settings
 from pg_explorer_mcp.passwords import read_pgpass
 
 
@@ -263,7 +263,7 @@ class TestEveryCallIsOneTransaction:
             raise pg8000.exceptions.DatabaseError({"C": "42P01", "M": f"{sql}: relation does not exist"})
 
         monkeypatch.setattr(connection, "execute_unnamed", refuse)
-        with pytest.raises(DatabaseUnavailableError if False else Exception, match="42P01"):
+        with pytest.raises(QueryFailedError, match="42P01"):
             db.query("SELECT * FROM nowhere")
         assert connection.statements[-1] == "ROLLBACK"  # the transaction is closed whatever happened in it
 

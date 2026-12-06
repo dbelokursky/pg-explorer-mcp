@@ -28,6 +28,8 @@ English or Russian.
 - [Catalog diagnostics](#catalog-diagnostics)
 - [Many stands](#many-stands)
 - [Group profiles](#group-profiles)
+- [Glossary](#glossary)
+- [Saved queries](#saved-queries)
 - [Language](#language)
 - [Security](#security)
 - [Query log](#query-log)

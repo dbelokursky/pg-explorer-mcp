@@ -358,6 +358,68 @@ def test_import_write_refuses_to_lose_the_passwords_where_there_is_no_store(
     assert own_password_store.text == ""
 
 
+@pytest.mark.usefixtures("own_password_store")
+def test_import_write_prints_the_entry_of_the_stands_and_registers_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    argv = [
+        "import",
+        "dbeaver",
+        "--workspace",
+        str(dbeaver_folder(tmp_path)),
+        "--write",
+        "--client",
+        "cursor",
+        "--print",
+        "--lang",
+        "en",
+    ]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    head, _, body = out.partition(f"for Cursor, add this to {tmp_path / '.cursor' / 'mcp.json'}:\n")
+    assert head  # the preview of the import comes first
+    assert json.loads(body)["mcpServers"]["pg-stands"]["env"]["PG_EXPLORER_MCP_STANDS"] == "*"
+    assert (tmp_path / "stands.conf").exists()  # the registry is written: --print is about the entry only
+    assert not (tmp_path / ".cursor").exists()
+
+
+@pytest.mark.usefixtures("own_password_store")
+def test_import_write_answers_1_when_the_entry_of_the_stands_could_not_be_registered(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    settings = tmp_path / ".cursor" / "mcp.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{\n  // the agent allows comments, json does not\n}\n", encoding="utf-8")
+    monkeypatch.setattr(install, "check", lambda _entry: pytest.fail("nothing is registered to check"))
+    argv = [
+        "import",
+        "dbeaver",
+        "--workspace",
+        str(dbeaver_folder(tmp_path)),
+        "--write",
+        "--client",
+        "cursor",
+        "--lang",
+        "en",
+    ]
+    assert (
+        install.main(argv) == 1
+    )  # the registry is written, the entry for the stands is not: said, as the plain registration says it
+    assert "is not plain JSON" in capsys.readouterr().out
+    assert (tmp_path / "stands.conf").exists()
+    assert settings.read_text(encoding="utf-8").startswith("{\n  //")
+
+
 def test_import_pg_service_needs_a_file_and_dbeaver_a_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -909,6 +971,39 @@ class TestPassword:
         options = ["--host", "h1,h2", "--port", "6544,6545", "--database", "d2", "--user", "u2"]
         assert install.main(["password", *options]) == 0
         assert own_password_store.text == "h1:6544:d2:u2:s3cret\nh2:6545:d2:u2:s3cret\n"
+
+    @pytest.mark.usefixtures("own_password_store")
+    def test_lang_is_taken_after_the_subcommand(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.typed(monkeypatch, "s3cret", "s3cret")
+        assert install.main(["password", "--lang", "ru"]) == 0  # argparse used to refuse the option there
+        assert "лежит в хранилище паролей" in capsys.readouterr().out
+
+    def test_move_says_so_when_the_password_file_cannot_be_replaced(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        own_password_store: Memory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        passfile = tmp_path / "pgpass"
+        before = "db.example:5432:orders:billing:m0ved-secret\n"
+        passfile.write_text(before, encoding="utf-8")
+        if sys.platform != "win32":
+            passfile.chmod(0o600)  # as libpq, the reader wants the file for its owner alone
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
+
+        def refuse(*_args: object, **_kwargs: object) -> Path:
+            raise PermissionError("another process holds the file")
+
+        monkeypatch.setattr(install, "place", refuse)
+        assert install.main(["password", "--move"]) == 1
+        out = capsys.readouterr().out
+        assert f"cannot replace {passfile}" in out
+        assert "Traceback" not in out
+        assert own_password_store.text == "db.example:5432:orders:billing:m0ved-secret\n"  # in the store all the same
+        assert passfile.read_text(encoding="utf-8") == before
 
     def test_a_stands_login_comes_from_the_registry(
         self,

@@ -52,7 +52,7 @@ class Connection:
     port: str  # one port for every host, or one per host separated by commas
     database: str
     user: str
-    password: str | None
+    password: str | None = field(repr=False)  # a repr ends up in a failing assert or a debugger
     options: Mapping[str, str] = field(default_factory=dict)  # sslmode and the like
     tunnel: str | None = None  # through an SSH tunnel: the SSH server, or "" when the source does not name it
 
@@ -74,7 +74,7 @@ class Plan:
     """What an import would do: the targets to register, their passwords and what is left out."""
 
     targets: list[Target] = field(default_factory=list)
-    passwords: dict[tuple[str, str, str, str], str] = field(default_factory=dict)  # host, port, db, user
+    passwords: dict[tuple[str, str, str, str], str] = field(default_factory=dict, repr=False)  # host, port, db, user
     without_password: list[Target] = field(default_factory=list)
     skipped: list[tuple[Connection, str]] = field(default_factory=list)
     named: list[Target] = field(default_factory=list)  # whose stand is the connection name: the pattern found none

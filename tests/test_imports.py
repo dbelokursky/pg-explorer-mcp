@@ -620,6 +620,14 @@ class TestDataGrip:
             read_datagrip(tmp_path)
 
 
+def test_the_password_is_in_no_repr() -> None:
+    """A repr ends up in a failing assert or a debugger: the password stays out of it."""
+    connection = imports.Connection("DBeaver", "shop", "x", "db", "5432", "orders", "billing", "m0ved-secret")
+    assert "m0ved-secret" not in repr(connection)
+    plan = imports.plan([connection], imports.compile_pattern(imports.DEFAULT_STAND_PATTERN))
+    assert "m0ved-secret" not in repr(plan)
+
+
 @pytest.mark.parametrize(
     ("url", "address"),
     [

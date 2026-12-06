@@ -356,6 +356,9 @@ def _commands(commands: Any) -> None:
     secret.add_argument("--stand", help=t("install.help.stand"))
     secret.add_argument("--schema", help=t("install.help.schema"))
     secret.add_argument("--move", action="store_true", help=t("install.help.move"))
+    secret.add_argument(
+        "--lang", choices=i18n.LANGUAGES, help=t("install.help.lang")
+    )  # after the subcommand, as everywhere
 
 
 def import_command(args: argparse.Namespace, language: str) -> int:
@@ -376,8 +379,12 @@ def import_command(args: argparse.Namespace, language: str) -> int:
     if not result.targets:
         print(t("import.nothing"))
         return 1
+    entry = server_entry(args.profile, language, STANDS_NAME)
+    entry["env"]["PG_EXPLORER_MCP_STANDS"] = "*"
     if not args.write:
         print(t("import.dry_run"))
+        if args.print:
+            show(clients.CLIENTS[args.client], server_name(STANDS_NAME), entry)  # what --write would register
         return 0
     written: list[str] = []
     try:
@@ -391,9 +398,13 @@ def import_command(args: argparse.Namespace, language: str) -> int:
         return 1  # another command is writing, and _writing said so
     for line in written:
         print(line)
-    entry = server_entry(args.profile, language, STANDS_NAME)
-    entry["env"]["PG_EXPLORER_MCP_STANDS"] = "*"
-    install_into(args.client, server_name(STANDS_NAME), entry)
+    if args.print:
+        show(clients.CLIENTS[args.client], server_name(STANDS_NAME), entry)
+        return 0  # the registry is written; the entry is shown instead of being registered, as --print says
+    if not install_into(args.client, server_name(STANDS_NAME), entry):
+        # Why it could not register was said. The stands are in the registry all the same; the entry is
+        # registered by hand (python3 install.py --name stands) once the agent's settings can be written.
+        return 1
     ok = check(entry)
     print()
     print(t("install.restart"))
@@ -485,24 +496,30 @@ def _move_password(env: dict[str, str], store: passwords.Passwords, logins: list
         return 1
     if _saved(store, found, named):
         return 1
-    dropped = _drop_lines(Path(passfile), logins)
-    if dropped is not None:
-        lines, backup = dropped
-        print(t("install.password_moved", count=lines, backup=backup))
-    return 0
+    return _drop_lines(Path(passfile), logins)
 
 
-def _drop_lines(passfile: Path, logins: list[passwords.Login]) -> tuple[int, Path | None] | None:
-    """Rewrite the password file without the lines of exactly these logins; how many went, and the dated copy."""
+def _drop_lines(passfile: Path, logins: list[passwords.Login]) -> int:
+    """Rewrite the password file without the lines of exactly these logins; an exit code, 0 when it went.
+
+    A line with * in it stays: it may be the password of other logins too. The password is in the store
+    already, and the store wins from now on, so a file that cannot be read or replaced is said and left.
+    """
     try:
         lines = passfile.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        print(t("import.unreadable", path=passfile, error=exc))
+        return 1
     kept = passwords.without(lines, logins)
     if len(kept) == len(lines):
-        return None
-    backup = place(stage(passfile, "\n".join(kept) + ("\n" if kept else "")), owner_only=True)
-    return len(lines) - len(kept), backup
+        return 0
+    try:
+        backup = place(stage(passfile, "\n".join(kept) + ("\n" if kept else "")), owner_only=True)
+    except OSError as exc:
+        print(t("import.cannot_place", path=passfile, error=exc))
+        return 1
+    print(t("install.password_moved", count=len(lines) - len(kept), backup=backup))
+    return 0
 
 
 def _logins(args: argparse.Namespace, env: dict[str, str]) -> list[passwords.Login]:
