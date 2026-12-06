@@ -25,11 +25,12 @@ from pg_explorer_mcp.tools import RELATION_KINDS, Tool, ToolError, build_tools
 from tests.helpers import ROOT, rpc
 
 PLURAL_SUFFIX = re.compile(r"\.(one|few|many|other)$")
+# The modules and the installer; not texts/, where the catalogs are: a key must be asked for by name somewhere.
 SOURCES = [*sorted((ROOT / "src" / "pg_explorer_mcp").glob("*.py")), ROOT / "install.py"]
 # t("key") and plural("key", n): the texts the code asks for by name.
-REQUESTED = re.compile(r"""\b(t|plural)\(\s*"([\w.]+)"\s*[,)]""")
+REQUESTED = re.compile(r"""\b(t|plural)\(\s*["']([\w.]+)["']\s*[,)]""")
 # Any string literal shaped like a key, including keys kept in tables and conditionals.
-KEY_LITERAL = re.compile(r'"([a-z_]+(?:\.[a-z_]+)+)"')
+KEY_LITERAL = re.compile(r'["\']([a-z_]+(?:\.[a-z_]+)+)["\']')
 
 
 def base(key: str) -> str:
@@ -46,6 +47,8 @@ def source(path: Path) -> str:
 
 def keys_named_by_data() -> set[str]:
     keys = {f"kind.{kind}" for kind in RELATION_KINDS}
+    # passwords.py builds the key from the store: f"passwords.{kind}_timeout" and f"passwords.{kind}_unstarted".
+    keys |= {f"passwords.{kind}_{ending}" for kind in ("keychain", "keyring") for ending in ("timeout", "unstarted")}
     keys |= {f"sql.word.{word}" for word in FORBIDDEN_WORDS}
     keys |= {f"sql.reason.{reason}" for reason in FORBIDDEN_FUNCTIONS.values()}
     keys |= {f"sql.reason.{reason}" for _, reason in (*FORBIDDEN_PREFIXES, *FORBIDDEN_FRAGMENTS)}
