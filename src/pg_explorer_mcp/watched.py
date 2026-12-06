@@ -24,11 +24,15 @@ def stamp(path: Path) -> tuple[int, int] | None:
     return found.st_mtime_ns, found.st_size
 
 
-def folder_file(env: Mapping[str, str], name: str) -> Path:
-    """A file in the folder of pg-explorer-mcp: stands.conf, glossary.conf, queries.conf."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
+def user_home(env: Mapping[str, str]) -> Path:
+    """The user's home as the system sees it: APPDATA on Windows when it is set, Path.home() everywhere else."""
+    return Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
+
+
+def folder_file(env: Mapping[str, str], name: str, *, folder: str = "pg-explorer-mcp") -> Path:
+    """A file in the folder of pg-explorer-mcp: stands.conf, glossary.conf, queries.conf; or of another tool."""
     hidden = "" if sys.platform == "win32" else "."
-    return home / f"{hidden}pg-explorer-mcp" / name
+    return user_home(env) / f"{hidden}{folder}" / name
 
 
 class WatchedFiles:

@@ -39,7 +39,7 @@ from .db import (
     split_hosts,
 )
 from .i18n import plural, t
-from .watched import WatchedFiles
+from .watched import WatchedFiles, folder_file, user_home
 
 DEFAULT_MAX_CONNECTIONS = 8
 DEFAULT_SOCKET_TIMEOUT_S = 10  # a dropped VPN should not hold the agent for long
@@ -308,8 +308,8 @@ def stands_enabled(env: Mapping[str, str]) -> list[str] | None:
 
 def registry_files(env: Mapping[str, str]) -> list[Path]:
     """The stands file the import writes, then the user's own pg_service.conf."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
-    own = env.get("PG_EXPLORER_MCP_STANDS_FILE") or str(_own_registry(home))
+    home = user_home(env)
+    own = env.get("PG_EXPLORER_MCP_STANDS_FILE") or str(_own_registry(env))
     if env.get("PGSERVICEFILE"):
         service = env["PGSERVICEFILE"]
     elif sys.platform == "win32":
@@ -319,10 +319,9 @@ def registry_files(env: Mapping[str, str]) -> list[Path]:
     return [Path(own).expanduser(), Path(service).expanduser()]
 
 
-def _own_registry(home: Path) -> Path:
+def _own_registry(env: Mapping[str, str]) -> Path:
     """stands.conf in the folder of pg-explorer-mcp, or in that of pg-mcp 0.7.0 while only it has one."""
-    hidden = "" if sys.platform == "win32" else "."
-    new, old = (home / f"{hidden}{name}" / "stands.conf" for name in ("pg-explorer-mcp", "pg-mcp"))
+    new, old = (folder_file(env, "stands.conf", folder=name) for name in ("pg-explorer-mcp", "pg-mcp"))
     return old if old.exists() and not new.exists() else new
 
 
