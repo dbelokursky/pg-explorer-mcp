@@ -122,10 +122,9 @@ def _surroundings(env: Mapping[str, str], warnings: list[str]) -> tuple[Glossary
 
 
 def _whole(env: Mapping[str, str], variable: str, default: int) -> int:
-    raw = env.get(variable, "").strip()
-    return (
-        int(raw) if raw.isdecimal() and int(raw) > 0 else default
-    )  # isdecimal: "²" is a digit to isdigit, and no number to int
+    """A whole-number setting of the entry; a wrong, zero or negative one takes the default in silence."""
+    value = environment.whole(env, variable)
+    return value if value is not None and value > 0 else default
 
 
 def _lines(source: BinaryIO) -> Iterator[bytes]:

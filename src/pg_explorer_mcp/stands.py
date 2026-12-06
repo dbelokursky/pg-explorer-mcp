@@ -27,7 +27,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from . import passwords
+from . import environment, passwords
 from .db import (
     DEFAULT_STATEMENT_TIMEOUT_MS,
     Counters,
@@ -656,13 +656,13 @@ class Pool:
 
     def connect_timeout(self, target: Target) -> int:
         """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
-        raw = target.env(self._env)["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"]
-        return int(raw) if raw.isdecimal() and int(raw) > 0 else DEFAULT_SOCKET_TIMEOUT_S
+        seconds = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_SOCKET_TIMEOUT_S")
+        return seconds if seconds is not None and seconds > 0 else DEFAULT_SOCKET_TIMEOUT_S
 
     def statement_timeout(self, target: Target) -> int:
         """Seconds a statement on the target may run before PostgreSQL stops it, rounded up."""
-        raw = target.env(self._env).get("PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS", "")
-        milliseconds = int(raw) if raw.isdecimal() and int(raw) > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
+        found = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS")
+        milliseconds = found if found is not None and found > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
         return -(-milliseconds // 1000)
 
 
