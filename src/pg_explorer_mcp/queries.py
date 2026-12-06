@@ -22,16 +22,15 @@ the stands registry; parameters are a later question (ADR 0011).
 from __future__ import annotations
 
 import re
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .i18n import current, t
+from .i18n import LANGUAGES, current, t
 from .sqlguard import ROW_SOURCES, SqlRejectedError, check_read_only
-from .stands import _stamp, parse_service_file
+from .stands import parse_service_file
+from .watched import WatchedFiles, folder_file
 
-LANGUAGES = ("en", "ru")  # the keys of a section, and the order a missing language falls back to
 _NAME = re.compile(r"[A-Za-z0-9_$-]+")
 
 
@@ -57,8 +56,12 @@ class SavedQueries:
 
     queries: list[SavedQuery] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    paths: list[Path] = field(default_factory=list)
-    state: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))
+
+    @property
+    def paths(self) -> list[Path]:
+        """Every file looked at, present or not."""
+        return self.watched.paths
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], files: list[Path] | None = None) -> SavedQueries:
@@ -74,15 +77,8 @@ class SavedQueries:
 
     @classmethod
     def _read(cls, paths: list[Path]) -> SavedQueries:
-        saved = cls(paths=paths, state={str(path): _stamp(path) for path in paths})
-        for path in paths:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                continue  # no saved queries is the usual case: the tool stays away entirely
-            except (OSError, UnicodeDecodeError) as exc:
-                saved.warnings.append(t("queries.unreadable", path=path, error=exc))
-                continue
+        saved = cls(watched=WatchedFiles(paths))
+        for _path, text in saved.watched.texts(saved.warnings, "queries.unreadable"):
             sections, problems = parse_service_file(text)
             saved.warnings.extend(problems)
             for name, options in sections.items():
@@ -97,10 +93,10 @@ class SavedQueries:
 
     def refresh(self) -> bool:
         """Re-read the files when one changed on disk; True when the queries are new ones."""
-        if {str(path): _stamp(path) for path in self.paths} == self.state:
+        if not self.watched.changed():
             return False
         fresh = SavedQueries._read(self.paths)
-        self.queries, self.warnings, self.state = fresh.queries, fresh.warnings, fresh.state
+        self.queries, self.warnings, self.watched = fresh.queries, fresh.warnings, fresh.watched
         return True
 
     def names(self) -> list[str]:
@@ -118,9 +114,7 @@ class SavedQueries:
 
 def default_file(env: Mapping[str, str]) -> Path:
     """queries.conf in the folder of pg-explorer-mcp, beside the stands registry and the glossary."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
-    hidden = "" if sys.platform == "win32" else "."
-    return home / f"{hidden}pg-explorer-mcp" / "queries.conf"
+    return folder_file(env, "queries.conf")
 
 
 def _query(name: str, options: Mapping[str, str]) -> SavedQuery | None:

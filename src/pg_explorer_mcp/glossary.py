@@ -22,15 +22,14 @@ on disk, the way the stands registry is, so an edit needs no restart.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .i18n import current, t
+from .i18n import LANGUAGES, current
 from .stands import parse_service_file
+from .watched import WatchedFiles, folder_file
 
-LANGUAGES = ("en", "ru")  # the keys of a section, and the order a missing language falls back to
 GLOSSARY_SEARCH_LIMIT = 5  # matches a search adds from the glossary, after the catalog's own
 
 
@@ -56,8 +55,12 @@ class Glossary:
 
     entries: list[Entry] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    paths: list[Path] = field(default_factory=list)
-    state: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))
+
+    @property
+    def paths(self) -> list[Path]:
+        """Every file looked at, present or not."""
+        return self.watched.paths
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], files: list[Path] | None = None) -> Glossary:
@@ -73,15 +76,8 @@ class Glossary:
 
     @classmethod
     def _read(cls, paths: list[Path]) -> Glossary:
-        glossary = cls(paths=paths, state={str(path): _stamp(path) for path in paths})
-        for path in paths:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                continue  # no glossary is the usual case: nothing to describe
-            except (OSError, UnicodeDecodeError) as exc:
-                glossary.warnings.append(t("glossary.unreadable", path=path, error=exc))
-                continue
+        glossary = cls(watched=WatchedFiles(paths))
+        for _path, text in glossary.watched.texts(glossary.warnings, "glossary.unreadable"):
             sections, problems = parse_service_file(text)
             glossary.warnings.extend(problems)
             for name, options in sections.items():
@@ -92,10 +88,10 @@ class Glossary:
 
     def refresh(self) -> bool:
         """Re-read the files when one changed on disk; True when the entries are new ones."""
-        if {str(path): _stamp(path) for path in self.paths} == self.state:
+        if not self.watched.changed():
             return False
         fresh = Glossary._read(self.paths)
-        self.entries, self.warnings, self.state = fresh.entries, fresh.warnings, fresh.state
+        self.entries, self.warnings, self.watched = fresh.entries, fresh.warnings, fresh.watched
         return True
 
     def describe(self, kind: str, name: str) -> str | None:
@@ -126,17 +122,7 @@ class Glossary:
 
 def default_file(env: Mapping[str, str]) -> Path:
     """glossary.conf in the folder of pg-explorer-mcp, beside the stands registry."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
-    hidden = "" if sys.platform == "win32" else "."
-    return home / f"{hidden}pg-explorer-mcp" / "glossary.conf"
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        found = path.stat()
-    except OSError:
-        return None
-    return found.st_mtime_ns, found.st_size
+    return folder_file(env, "glossary.conf")
 
 
 def _entry(name: str, options: Mapping[str, str]) -> Entry | None:
