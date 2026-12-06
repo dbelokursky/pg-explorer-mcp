@@ -14,19 +14,18 @@ schema on two stands with its login on each.
 from __future__ import annotations
 
 import contextvars
-import platform
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Optional
 
-from . import __version__, health
+from . import health
 from .budget import DEFAULT_BUDGET, Keep
 from .compare import Structure, compare_schema, comparison, read_structure
 from .db import Database, DatabaseUnavailableError, OverdueError, QueryFailedError, answer_by, overdue, time_budget
 from .glossary import Glossary
-from .i18n import current, plural, t
+from .i18n import plural, t
 from .queries import SavedQueries
 from .querylog import ERROR, OK, SKIPPED, UNAVAILABLE, QueryLog
 from .sqlguard import check_read_only
@@ -49,18 +48,19 @@ from .tools import (
     LIST_TABLES_LIMIT,
     PROFILES,
     RUN_SELECT_LIMIT,
-    SAMPLE_ROWS_DEFAULT,
-    SAMPLE_ROWS_LIMIT,
     SEARCH_LIMIT,
     Answer,
     Tool,
     ToolError,
+    connected_lines,
     db_health,
     describe_table,
     diagram_properties,
     explain_query,
     glossary_and_queries_warnings,
+    limit_property,
     list_tables,
+    offered_tools,
     password_lines,
     relations_named,
     run_saved_query,
@@ -70,7 +70,10 @@ from .tools import (
     search_schema,
     split_name,
     split_qualified,
+    status_head,
+    status_tail,
     store_lines,
+    tool_text,
 )
 
 # The tools only a server with stands has, and the single-database tool each one follows.
@@ -119,7 +122,7 @@ def build_stand_tools(
     """The tools of this profile for the stands of the pool's registry."""
     names = STAND_PROFILES[profile]
     # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    offered = tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+    offered = offered_tools(names, saved)
     analyze = profile == "analyst"
     query_log = query_log or QueryLog(None)
     stand = {"type": "string", "description": t("argument.stand", stands=_stands_named(pool.registry))}
@@ -136,8 +139,7 @@ def build_stand_tools(
     tools = [
         Tool(
             name="status",
-            title=t("tool.status.title"),
-            description=t("tool.status.description") + " " + t("stands.status_note"),
+            **tool_text("status", stands_note=True),
             properties={"stand": {"type": "string", "description": t("argument.stand_status")}},
             handler=lambda args: stand_status(
                 pool,
@@ -155,24 +157,21 @@ def build_stand_tools(
         ),
         Tool(
             name="list_schemas",
-            title=t("tool.list_schemas.title"),
-            description=t("tool.list_schemas.description"),
+            **tool_text("list_schemas"),
             properties={"stand": stand},
             required=("stand",),
             handler=lambda args: list_schemas(pool, args.get("stand")),
         ),
         Tool(
             name="list_tables",
-            title=t("tool.list_tables.title"),
-            description=t("tool.list_tables.description", limit=LIST_TABLES_LIMIT),
+            **tool_text("list_tables"),
             properties={"stand": stand, "schema": any_schema, "database": database},
             required=("stand",),
             handler=lambda args: stand_list_tables(pool, args, glossary),
         ),
         Tool(
             name="search_schema",
-            title=t("tool.search_schema.title"),
-            description=t("tool.search_schema.description", limit=SEARCH_LIMIT),
+            **tool_text("search_schema"),
             properties={
                 "stand": stand,
                 "stands": stands,
@@ -185,16 +184,14 @@ def build_stand_tools(
         ),
         Tool(
             name="describe_table",
-            title=t("tool.describe_table.title"),
-            description=t("tool.describe_table.description"),
+            **tool_text("describe_table"),
             properties={"stand": stand, "table": table, "schema": any_schema, "database": database},
             required=("stand", "table"),
             handler=lambda args: stand_describe(pool, args, glossary),
         ),
         Tool(
             name="compare_schema",
-            title=t("tool.compare_schema.title"),
-            description=t("tool.compare_schema.description"),
+            **tool_text("compare_schema"),
             properties={
                 "stand_a": {"type": "string", "description": t("argument.stand_a")},
                 "stand_b": {"type": "string", "description": t("argument.stand_b")},
@@ -207,8 +204,7 @@ def build_stand_tools(
         ),
         Tool(
             name="schema_diagram",
-            title=t("tool.schema_diagram.title"),
-            description=t("tool.schema_diagram.description"),
+            **tool_text("schema_diagram"),
             properties={
                 "stand": stand,
                 "schema": {"type": "string", "description": t("argument.schema_diagram_stand")},
@@ -220,44 +216,35 @@ def build_stand_tools(
         ),
         Tool(
             name="db_health",
-            title=t("tool.db_health.title"),
-            description=t("tool.db_health.description"),
+            **tool_text("db_health"),
             properties={"stand": stand, "database": database, "schema": any_schema},
             required=("stand",),
             handler=lambda args: stand_health(pool, args),
         ),
         Tool(
             name="sample_rows",
-            title=t("tool.sample_rows.title"),
-            description=t("tool.sample_rows.description", default=SAMPLE_ROWS_DEFAULT, limit=SAMPLE_ROWS_LIMIT),
+            **tool_text("sample_rows"),
             properties={
                 "stand": stand,
                 "table": table,
                 "schema": any_schema,
                 "database": database,
                 "columns": {"type": "string", "description": t("argument.columns")},
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": SAMPLE_ROWS_LIMIT,
-                    "description": t("argument.limit", limit=SAMPLE_ROWS_LIMIT, default=SAMPLE_ROWS_DEFAULT),
-                },
+                "limit": limit_property(),
             },
             required=("stand", "table"),
             handler=lambda args: stand_sample(pool, args),
         ),
         Tool(
             name="explain_query",
-            title=t("tool.explain_query.title"),
-            description=t("tool.explain_query.description_analyze" if analyze else "tool.explain_query.description"),
+            **tool_text("explain_query", analyze=analyze),
             properties=explain_properties,
             required=("stand", "schema", "query"),
             handler=lambda args: stand_explain(pool, args, analyze=analyze),
         ),
         Tool(
             name="run_select",
-            title=t("tool.run_select.title"),
-            description=t("tool.run_select.description", limit=RUN_SELECT_LIMIT),
+            **tool_text("run_select"),
             properties={"stand": stand, "stands": stands, "schema": data_schema, "database": database, "query": query},
             required=("schema", "query"),
             handler=lambda args: stand_run(pool, args),
@@ -268,8 +255,7 @@ def build_stand_tools(
             else [
                 Tool(
                     name="run_saved_query",
-                    title=t("tool.run_saved_query.title"),
-                    description=t("tool.run_saved_query.description", limit=RUN_SELECT_LIMIT),
+                    **tool_text("run_saved_query"),
                     properties={"stand": stand, "schema": data_schema, "database": database, "name": saved_name},
                     required=("schema", "name"),
                     handler=lambda args: stand_run_saved(pool, args, saved),
@@ -347,38 +333,12 @@ def stand_status(
     stands = registry.stands()
     about, store_warnings = store_lines(pool.passwords, off=pool.passwords_off)
     lines = [
-        t("status.version", version=__version__, python=platform.python_version(), path=install_dir),
-        t("status.name", name=name),
-        t("status.read_only"),
+        *status_head(install_dir, name=name),
         # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
         Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
         t("status.registry", files=", ".join(registry.files) or t("error.none")),
         *about,
-        t("status.profile", profile=profile, tools=", ".join(names)),
-        t("status.language", language=current()),
-        query_log.describe(),
-        *(
-            [
-                t(
-                    "status.queries",
-                    entries=plural("queries.entries", len(saved.queries)),
-                    path=", ".join(str(path) for path in saved.paths),
-                )
-            ]
-            if saved is not None and saved.queries
-            else []
-        ),
-        *(
-            [
-                t(
-                    "status.glossary",
-                    entries=plural("glossary.entries", len(glossary.entries)),
-                    path=", ".join(str(path) for path in glossary.paths),
-                )
-            ]
-            if glossary is not None and glossary.entries
-            else []
-        ),
+        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
     ]
     complained = (*warnings, *store_warnings, *glossary_and_queries_warnings(glossary, saved))
     lines.extend(t("status.warning", warning=warning) for warning in (*complained, *registry_warnings(registry)))
@@ -418,18 +378,7 @@ def _check(pool: Pool, target: Target, budget: int) -> tuple[DatabaseUnavailable
         info = database.server_info()
     except DatabaseUnavailableError as exc:
         return exc, [*lines, Keep(t("status.unavailable", reason=exc))]
-    lines.append(
-        Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"]))
-    )
-    lines.append(
-        t(
-            "status.limits",
-            read_only=info["read_only"],
-            timeout=info["statement_timeout"],
-            tables=LIST_TABLES_LIMIT,
-            budget=budget,
-        )
-    )
+    lines.extend(connected_lines(info, budget))
     return None, lines
 
 
