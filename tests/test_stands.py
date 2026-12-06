@@ -32,11 +32,12 @@ from pg_explorer_mcp.compare import (
     differences,
     read_structure,
 )
-from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError, Settings
+from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError, Settings, time_budget
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.querylog import QueryLog
 from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS, STAND_PROFILES, build_stand_tools
 from pg_explorer_mcp.stands import (
+    Call,
     Pool,
     Registry,
     StandError,
@@ -479,6 +480,25 @@ class TestRegistry:
 )
 def test_summarize_folds_numbered_runs(stands: list[str], text: str) -> None:
     assert summarize(stands) == text
+
+
+class TestCall:
+    """The state of one call over stands, written by the call alone, and not at all once it has answered."""
+
+    def test_a_note_that_comes_after_the_call_answered_is_taken_by_none(self) -> None:
+        call = Call()
+        assert call.note("dev1", "ok") is True
+        with time_budget(-1):  # this thread's deadline is past: the call it worked for has answered
+            assert call.note("dev2", "error") is False
+        assert call.outcomes == {"dev1": "ok"}
+        assert call.log_context() == {"stands": {"dev1": "ok"}}
+
+    def test_the_login_names_the_stand_and_schema_until_the_call_answers(self, registry: Registry) -> None:
+        target = registry.targets[0]
+        call = Call(login=target)
+        assert call.log_context() == {"stand": target.stand, "schema": target.schema}
+        call.answered(["dev9"], "skipped")
+        assert call.log_context() == {"stands": {"dev9": "skipped"}}  # the outcomes, not the login, which is no one's
 
 
 class TestPool:

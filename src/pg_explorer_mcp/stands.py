@@ -409,6 +409,42 @@ def export_uuid(name: str) -> str:
     return str(uuid.uuid5(EXPORT_NAMESPACE, name))
 
 
+@dataclass
+class Call:
+    """One tool call over the pool: the login the query log names, and how the call ended on each of its stands.
+
+    A thread that asks one stand of a call over several may finish after the call has answered (ADR 0006):
+    what it meets then belongs to no call. The call is the one place that says so: a note that comes
+    after the call answered is taken by none, and the next call begins with a call of its own.
+    """
+
+    login: Target | None = None
+    outcomes: dict[str, str] = field(default_factory=dict)  # stand -> how a call over several stands ended there
+
+    def note(self, stand: str, outcome: str) -> bool:
+        """How the call ended on a stand; False when the call has answered already, and the note is for no call.
+
+        By then the next call may have begun, and a stand it never asked would show up in its query log line.
+        """
+        if overdue():
+            return False
+        self.outcomes[stand] = outcome
+        return True
+
+    def answered(self, late: Sequence[str], outcome: str) -> None:
+        """The call answered without these stands: they are noted so, and the login is no one's from now on."""
+        self.outcomes.update(dict.fromkeys(late, outcome))
+        self.login = None
+
+    def log_context(self) -> dict[str, Any]:
+        """What the query log writes for the call: each stand's outcome, or the stand and schema of its login."""
+        if self.outcomes:
+            return {"stands": dict(self.outcomes)}  # a call over several stands: how it ended on each
+        if self.login is None:
+            return {}
+        return {"stand": self.login.stand, "schema": self.login.schema}
+
+
 class Pool:
     """Opens the registry's connections on demand and keeps only the most recently used ones.
 
@@ -417,7 +453,7 @@ class Pool:
     A stand that has not answered in time keeps its thread after the call has answered. The thread
     finishes its statement, and the next call that needs the session waits for it (Database), but
     the thread takes no new connection and changes nothing the next call reports: the login, the
-    outcomes and the rows in the query log are that call's own.
+    outcomes and the rows in the query log belong to the call (Call), not to the pool.
 
     A connection is made from the section as the registry holds it then. The registry is read again
     at every call: a section changed since gets another connection, and the old one is closed once
@@ -433,8 +469,7 @@ class Pool:
         self._held: list[tuple[Database, set[threading.Thread]]] = []  # put away, a thread of a call still on them
         self._lock = threading.RLock()
         self._counters = Counters()
-        self.current: Target | None = None
-        self.outcomes: dict[str, str] = {}  # stand -> how a call over several stands ended there
+        self.call = Call()  # the call in progress: what the query log names and what each stand answered
         self._named = {target.name: target for target in registry.targets}  # the sections as last read, by name
         # The server's password store (ADR 0012), as every Database of the pool will see it.
         self.passwords = passwords.current(env)
@@ -464,7 +499,7 @@ class Pool:
             database = self._pooled(target.name, env) or database
             self._open[target.name] = database
             if deadline() is None:  # the call's own thread
-                self.current = target
+                self.call.login = target
                 self.trim()
             else:  # a thread of a call over several stands, which keeps the connection until it ends
                 self._users.setdefault(target.name, set()).add(threading.current_thread())
@@ -590,28 +625,34 @@ class Pool:
         database = self._open.get(self.current.name) if self.current else None
         return database.settings if database else None
 
+    @property
+    def current(self) -> Target | None:
+        """The call's login, for the query log and the tests; the call alone changes it."""
+        return self.call.login
+
+    @property
+    def outcomes(self) -> dict[str, str]:
+        """How the call ended on each of its stands, for the query log and the tests; the call alone writes it."""
+        return self.call.outcomes
+
     def log_context(self) -> dict[str, Any]:
         """What the query log writes for a call: the stand, or each stand's outcome."""
-        if self.outcomes:
-            return {"stands": dict(self.outcomes)}  # a call over several stands: how it ended on each
-        if self.current is None:
-            return {}
-        return {"stand": self.current.stand, "schema": self.current.schema}
+        return self.call.log_context()
 
     def note(self, stand: str, outcome: str) -> None:
-        """How a call over several stands ended on a stand, unless the call has answered without it.
-
-        By then the next call may have begun, and a stand it never asked would show up in its query log line.
-        """
+        """How a call over several stands ended on a stand, unless the call has answered without it."""
         with self._lock:
-            if not overdue():
-                self.outcomes[stand] = outcome
+            self.call.note(stand, outcome)
+
+    def answered(self, late: Sequence[str], outcome: str) -> None:
+        """The call answered without these stands: noted so, by the call, under the pool's lock."""
+        with self._lock:
+            self.call.answered(late, outcome)
 
     def forget(self) -> None:
         """Forget the previous call, so that the query log describes this one only."""
         with self._lock:
-            self.current = None
-            self.outcomes = {}
+            self.call = Call()
 
     def connect_timeout(self, target: Target) -> int:
         """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
