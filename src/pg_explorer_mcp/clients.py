@@ -71,6 +71,11 @@ class Client:
         path = self.config(env, home)
         return path / f"{name}.yaml" if self.style == CONTINUE else path
 
+    @property
+    def servers_field(self) -> str:
+        """The field of the settings file that holds the servers: VS Code says "servers", the rest MCP's name."""
+        return "servers" if self.style == VSCODE else MCP_SERVERS
+
     def present(self, env: Mapping[str, str], home: Path) -> bool:
         """Whether this client seems installed: every marker of its folders."""
         return any(marker(env, home).is_dir() for marker in self.markers)
@@ -181,8 +186,7 @@ def snippet(client: Client, name: str, entry: Mapping[str, Any]) -> str:
     one = server(client, entry)
     if client.style == CONTINUE:
         return continue_block(name, one)
-    key = "servers" if client.style == VSCODE else MCP_SERVERS
-    return json.dumps({key: {name: one}}, indent=2, ensure_ascii=False)
+    return json.dumps({client.servers_field: {name: one}}, indent=2, ensure_ascii=False)
 
 
 def continue_block(name: str, one: Mapping[str, Any]) -> str:
@@ -221,11 +225,10 @@ def write(client: Client, path: Path, name: str, entry: Mapping[str, Any]) -> Pa
     if client.style == CONTINUE:
         text = continue_block(name, one)
     else:
-        key = "servers" if client.style == VSCODE else MCP_SERVERS
         settings = _read_json(path)
-        if settings is None or not isinstance(settings.get(key, {}), dict):
+        if settings is None or not isinstance(settings.get(client.servers_field, {}), dict):
             raise ClientConfigError(snippet(client, name, entry))
-        settings.setdefault(key, {})[name] = one
+        settings.setdefault(client.servers_field, {})[name] = one
         text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     return place(stage(path, text))
 
