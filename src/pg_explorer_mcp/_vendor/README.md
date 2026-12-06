@@ -35,23 +35,20 @@ a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427  python_dateuti
 
 ## Как обновить
 
-1. Впишите нужные версии в `requirements.txt` и скачайте по нему wheel-файлы в пустую папку:
+Одной командой — она дописывает новые версии в `requirements.txt`, скачивает wheel-файлы с PyPI, сверяет
+каждый с SHA-256 из его JSON, заменяет пакеты, переписывает таблицу и хеши выше и в конце зовёт
+`check_vendor.py`:
 
    ```bash
-   python3 -m pip download --no-deps --only-binary :all: -d /tmp/pg-explorer-mcp-wheels \
-     -r src/pg_explorer_mcp/_vendor/requirements.txt
+   python3 scripts/update_vendor.py --dry-run pg8000==1.31.6   # только скачать и сверить, ничего не меняя
+   python3 scripts/update_vendor.py pg8000==1.31.6             # заменить; без аргументов — версии из манифеста
    ```
 
-2. Удалите старые пакеты из `src/pg_explorer_mcp/_vendor/` (кроме этого README и `requirements.txt`) и
-   распакуйте новые:
-
-   ```bash
-   for w in /tmp/pg-explorer-mcp-wheels/*.whl; do python3 -I -m zipfile -e "$w" src/pg_explorer_mcp/_vendor/; done
-   ```
-
-3. Обновите таблицу и хеши выше и прогоните все тесты, включая интеграционные, на Python 3.9.
-   Тест `test_vendor.py` (и `python3 scripts/check_vendor.py`) сверяет каждый файл с хешем из
-   `RECORD` его wheel, а `requirements.txt` — с версиями в `*.dist-info`: ручная правка в
-   `src/pg_explorer_mcp/_vendor/` или версия, не вписанная в манифест, его уронит.
+Версия без чистого Python-wheel отказывается; файл с чужим хешем не распаковывается. Зависимости
+обновляемого пакета вписывайте сами: пакет, покинувший манифест, удаляется, новый получает в таблице
+`TODO: зачем` — допишите. Потом прогоните все тесты, включая интеграционные, на Python 3.9.
+Тест `test_vendor.py` (и `python3 scripts/check_vendor.py`) сверяет каждый файл с хешем из
+`RECORD` его wheel, а `requirements.txt` — с версиями в `*.dist-info`: ручная правка в
+`src/pg_explorer_mcp/_vendor/` или версия, не вписанная в манифест, его уронит.
 
 Пока поддерживаем Python 3.9, scramp остаётся на 1.4.6: следующие версии требуют 3.10.
