@@ -37,9 +37,11 @@ A report that gets past layer 3 alone is worth sending; one that gets past layer
   user's machine, not a tamper-proof audit trail. Audit data access on the PostgreSQL side.
 - Everything a tool returns goes into the model's context. Choose the profile and the role for the
   data the group may see; the `schema` profile shows no data at all.
-- Passwords belong in the libpq password file. The server never asks for them, and `install.py`
-  never copies `PGPASSWORD` into the agent settings. The import from DBeaver reads DBeaver's own
-  saved passwords and writes them only into that password file.
+- Passwords belong in the password store of the system ([ADR 0012](docs/adr/0012-password-store.md)): Keychain,
+  Credential Manager, Secret Service. A `~/.pgpass` that exists still works, and `status` warns that it holds the
+  password in clear text. The server never asks for a password, and `install.py` never copies `PGPASSWORD` into the
+  agent settings. The import from DBeaver reads DBeaver's own saved passwords and puts them into the store; only
+  `export --pgpass` writes a password file, in clear, because psql reads no other store.
 
 ## Безопасность
 
@@ -51,5 +53,6 @@ A report that gets past layer 3 alone is worth sending; one that gets past layer
 Границы безопасности, по порядку надёжности: права роли PostgreSQL (это и есть граница — `docs/role.sql`
 делает роль только с `SELECT`), сессия только на чтение с таймаутом запроса, проверка текста запроса в
 `run_select` ([ADR 0002](docs/adr/0002-read-only-sql-policy.md)). Журнал запросов — не аудит
-([ADR 0005](docs/adr/0005-query-log.md)); ответы инструментов попадают в контекст модели; пароли
-живут только в файле паролей libpq.
+([ADR 0005](docs/adr/0005-query-log.md)); ответы инструментов попадают в контекст модели; пароли живут в
+хранилище системы ([ADR 0012](docs/adr/0012-password-store.md)), а `~/.pgpass`, если он есть, работает —
+`status` предупреждает, что держит пароль открытым текстом.
