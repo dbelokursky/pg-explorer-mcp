@@ -206,24 +206,61 @@ def _word_after(tokens: list[Token], index: int, punct: str | None = None) -> st
 
 
 def _explained_statement(tokens: list[Token]) -> str | None:
-    """First keyword of the statement after EXPLAIN and its options."""
+    """First keyword of the statement after EXPLAIN and its options.
+
+    EXPLAIN (ANALYZE, FORMAT JSON) SELECT ... keeps its options in brackets; EXPLAIN (SELECT ...) keeps the
+    statement there, as PostgreSQL accepts a select in brackets. The first word in the brackets tells the
+    two apart: an option is never the first word of a statement.
+    """
     position = 1
-    if position < len(tokens) and tokens[position] == Token("punct", "("):
-        depth = 0
-        while position < len(tokens):
-            if tokens[position] == Token("punct", "("):
-                depth += 1
-            elif tokens[position] == Token("punct", ")"):
-                depth -= 1
-                if depth == 0:
-                    position += 1
-                    break
-            position += 1
+    if position < len(tokens) and tokens[position] == Token("punct", "(") and _option_follows(tokens, position + 1):
+        position = _past_brackets(tokens, position)
     while position < len(tokens) and tokens[position].text in ("analyze", "analyse", "verbose"):
         position += 1
+    while position < len(tokens) and tokens[position] == Token("punct", "("):
+        position += 1  # ((SELECT 1)): the statement may open with brackets of its own
     if position < len(tokens) and tokens[position].kind == "word":
         return tokens[position].text
     return None
+
+
+# What EXPLAIN takes in brackets; a statement in brackets never starts with one of these.
+_EXPLAIN_OPTIONS = frozenset(
+    {
+        "analyze",
+        "analyse",
+        "verbose",
+        "costs",
+        "settings",
+        "generic_plan",
+        "buffers",
+        "wal",
+        "timing",
+        "summary",
+        "format",
+        "serialize",
+        "memory",
+        "operate_as",
+    }
+)
+
+
+def _option_follows(tokens: list[Token], position: int) -> bool:
+    return position < len(tokens) and tokens[position].kind == "word" and tokens[position].text in _EXPLAIN_OPTIONS
+
+
+def _past_brackets(tokens: list[Token], position: int) -> int:
+    """Index just past the brackets that open at position, whatever they hold."""
+    depth = 0
+    while position < len(tokens):
+        if tokens[position] == Token("punct", "("):
+            depth += 1
+        elif tokens[position] == Token("punct", ")"):
+            depth -= 1
+            if depth == 0:
+                return position + 1
+        position += 1
+    return position
 
 
 def _skip_block_comment(sql: str, start: int) -> int:

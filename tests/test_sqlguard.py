@@ -17,6 +17,9 @@ from pg_explorer_mcp.sqlguard import SqlRejectedError, check_read_only, forbidde
         ("EXPLAIN SELECT * FROM orders", "explain"),
         ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM orders", "explain"),
         ("EXPLAIN ANALYZE VERBOSE SELECT 1", "explain"),
+        ("EXPLAIN (SELECT 1 UNION SELECT 2)", "explain"),
+        ("EXPLAIN (ANALYZE) (SELECT 1)", "explain"),
+        ("EXPLAIN ((SELECT 1))", "explain"),
         ("SHOW search_path", "show"),
         ("-- leading comment\n/* block /* nested */ comment */ SELECT 1", "select"),
         ('SELECT "Сумма" FROM "Продажи"."Заказы"', "select"),
@@ -90,6 +93,7 @@ def test_statements_that_change_anything_are_refused_by_their_first_word(sql: st
         ("EXPLAIN ANALYZE DELETE FROM orders", "EXPLAIN is allowed only"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", "EXPLAIN is allowed only"),
         ("EXPLAIN (ANALYZE", "EXPLAIN is allowed only"),
+        ("EXPLAIN (DELETE FROM orders)", "EXPLAIN is allowed only"),
     ],
 )
 def test_writes_hidden_behind_an_allowed_first_word_are_refused(sql: str, fragment: str) -> None:
@@ -117,6 +121,7 @@ def test_writes_hidden_behind_an_allowed_first_word_are_refused(sql: str, fragme
         ("SELECT pg_stat_reset()", "pg_stat_reset"),
         ("SELECT pg_notify('ch', 'x')", "pg_notify"),
         ("SELECT lo_export(123, '/tmp/x')", "lo_export"),
+        ("EXPLAIN (SELECT pg_sleep(1))", "pg_sleep"),
     ],
 )
 def test_functions_with_side_effects_are_refused_however_they_are_spelled(sql: str, name: str) -> None:
