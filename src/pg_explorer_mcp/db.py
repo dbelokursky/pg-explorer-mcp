@@ -499,20 +499,31 @@ def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
                 application_name="pg-explorer-mcp",
             )
             break
-        except (pg8000.exceptions.Error, OSError) as exc:
-            # pg8000 wraps most socket errors, but not those of its TLS request.
-            down = _host_down(exc)
-            if down or number == len(attempts):  # a host that did not answer will not answer TLS either
-                raise DatabaseUnavailableError(
-                    _explain_connect_failure(exc, settings, endpoint), host_down=down
-                ) from exc
-        except AttributeError as exc:
-            # pg8000 1.31 reports a missing password for cleartext and MD5 logins,
-            # but SCRAM fails on None.decode() instead.
-            if endpoint.password is not None:
+        except (pg8000.exceptions.Error, OSError, AttributeError) as exc:
+            failure = connect_failure(exc, settings, endpoint)
+            if failure is None:
                 raise
-            raise DatabaseUnavailableError(_password_hint(settings, t("db.password_unset"))) from exc
+            if failure.host_down or number == len(attempts):  # a host that did not answer will not answer TLS either
+                raise failure from exc
     return conn
+
+
+def connect_failure(exc: Exception, settings: Settings, endpoint: Endpoint) -> DatabaseUnavailableError | None:
+    """What went wrong in opening a connection to one host, in words, with whether the host is down.
+
+    One place for what the vendored driver does with failures (pg8000 1.31.5, ADR 0001): it wraps most
+    socket errors but not those of its TLS request, reports "network error" when the server closes the
+    connection before the login is through, passes the server's fields as a dict in args[0], and fails a
+    SCRAM login without a password on None.decode() — an AttributeError — instead of saying so, as it
+    does for cleartext and MD5. None when the AttributeError is the driver's own bug and no failure of
+    the connection: a password was set, and the caller lets it through.
+    """
+    if isinstance(exc, AttributeError):
+        if endpoint.password is not None:
+            return None
+        return DatabaseUnavailableError(_password_hint(settings, t("db.password_unset")))
+    # pg8000 wraps most socket errors, but not those of its TLS request.
+    return DatabaseUnavailableError(_explain_connect_failure(exc, settings, endpoint), host_down=_host_down(exc))
 
 
 def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.native.Connection:
