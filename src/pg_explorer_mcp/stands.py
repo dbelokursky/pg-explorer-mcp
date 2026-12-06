@@ -48,7 +48,8 @@ MAX_STANDS_PER_CALL = (
     100  # stands one call asks at once: the answer has a section per stand, and the budget holds about that
 )
 _WILDCARDS = "*?["  # what makes an item of stands a pattern rather than a name
-_NAME = re.compile(r"[A-Za-z0-9_$-]+")
+# What a part of a stand.database.schema section may hold; the import and the registry agree on it.
+SECTION_PART = re.compile(r"[A-Za-z0-9_$-]+")
 _STAND_NUMBER = re.compile(r"(\D*)(\d*)(.*)")
 _RANGE = "\u2013"  # an en dash between the first and the last stand of a run
 _PASSWORD_LINE = re.compile(r"^\s*password\s*=", re.MULTILINE)
@@ -79,12 +80,12 @@ class Target:
     @property
     def name(self) -> str:
         """The registry's name of the connection: stand.database.schema."""
-        return f"{self.stand}.{self.database}.{self.schema}"
+        return section_name(self.stand, self.database, self.schema)
 
     @property
     def label(self) -> str:
         """How answers name it: stand / database / schema."""
-        return f"{self.stand} / {self.database} / {self.schema}"
+        return section_label(self.stand, self.database, self.schema)
 
     @property
     def address(self) -> str:
@@ -408,6 +409,16 @@ def export_uuid(name: str) -> str:
     return str(uuid.uuid5(EXPORT_NAMESPACE, name))
 
 
+def section_name(stand: str, database: str, schema: str) -> str:
+    """The registry's name of a connection, stand.database.schema: one rule for the registry and for the export."""
+    return f"{stand}.{database}.{schema}"
+
+
+def section_label(stand: str, database: str, schema: str) -> str:
+    """How answers name a connection: stand / database / schema."""
+    return f"{stand} / {database} / {schema}"
+
+
 @dataclass
 class Call:
     """One tool call over the pool: the login the query log names, and how the call ended on each of its stands.
@@ -701,7 +712,7 @@ def stand_ranges(stands: Sequence[str]) -> list[str]:
 
 def _target(name: str, options: dict[str, str], source: str, warnings: list[str]) -> Target | None:
     parts = name.split(".")
-    if len(parts) != 3 or not all(_NAME.fullmatch(part) for part in parts):
+    if len(parts) != 3 or not all(SECTION_PART.fullmatch(part) for part in parts):
         return None  # an ordinary psql service, not one of ours
     if not options.get("host"):
         warnings.append(t("stands.no_host", name=name, path=source))

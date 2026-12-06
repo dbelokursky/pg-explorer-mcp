@@ -642,6 +642,15 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
         raise ValueError(t("db.not_a_number", name="PGPORT", value=ports)) from None
 
 
+def join_hosts(pairs: Sequence[tuple[str, Any]]) -> tuple[str, str]:
+    """split_hosts the other way: the hosts as libpq takes them, one port when every host has the same, else each.
+
+    The import and the export both write a section so: one rule for the list, next to the rule that reads it.
+    """
+    numbers = [str(number) for _, number in pairs]
+    return ",".join(name for name, _ in pairs), numbers[0] if len(set(numbers)) == 1 else ",".join(numbers)
+
+
 def _ssl_attempts(settings: Settings) -> list[Any]:
     """ssl_context values for pg8000, in the order to try them.
 
