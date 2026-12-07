@@ -89,6 +89,9 @@ class OverdueError(Exception):
 # For a thread that asks one stand of a call over several, when that call answers (time.monotonic());
 # None in the call's own thread. The call answers then without the stands still at work (ADR 0006).
 _deadline: ContextVar[float | None] = ContextVar("pg_mcp_deadline", default=None)
+# Whether this context is such a thread's (answer_by). time_budget() sets the same deadline for the call's own
+# thread, so the deadline alone does not tell the two apart: the pool goes by this (Pool.database).
+_worker: ContextVar[bool] = ContextVar("pg_mcp_worker", default=False)
 # Only explicitly budgeted diagnostics shorten running statements. Multi-stand response deadlines
 # retain their existing behavior: the worker may finish its current statement after the response.
 _query_deadline: ContextVar[float | None] = ContextVar("pg_mcp_query_deadline", default=None)
@@ -102,11 +105,21 @@ def answer_by(deadline: float) -> None:
     later count for no call.
     """
     _deadline.set(deadline)
+    _worker.set(True)
 
 
 def deadline() -> float | None:
     """When the call this context works for answers; None in the call's own thread."""
     return _deadline.get()
+
+
+def worker() -> bool:
+    """Whether this context is a thread asking one stand of a call over several (answer_by).
+
+    Not the call's own thread working within a time budget (time_budget), which sets the same deadline:
+    that thread is the call still, and the pool treats it so.
+    """
+    return _worker.get()
 
 
 @contextlib.contextmanager

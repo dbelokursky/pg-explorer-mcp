@@ -111,6 +111,7 @@ class TestPool:
         assert isinstance(taken[0], Database)
         assert taken[1] == "overdue"  # a thread whose call has answered takes no connection
         assert pool.open_count() == 2
+        assert db.worker() is False  # the marker is the thread's own: the call's thread is the call still
 
     def test_a_connection_stays_while_a_thread_that_took_it_runs_whoever_took_it_since(
         self, registry: Registry, tmp_path: Path
@@ -135,6 +136,38 @@ class TestPool:
         done.set()
         thread.join()
         pool.trim()
+        assert pool.open_count() == 1
+
+    def test_the_calls_own_thread_under_a_time_budget_is_still_the_call(
+        self, registry: Registry, tmp_path: Path
+    ) -> None:
+        """db_health bounds its queries with time_budget, which sets the same deadline a stand's thread of a call over
+        several stands gets from answer_by. The calling thread used to be taken for such a thread: the query log
+        named no login, the pool grew past its limit, and the thread became a user of every connection."""
+        pool = Pool(registry, {"PGPASSFILE": str(tmp_path / "absent")}, limit=2)
+        first, second, third = registry.targets[:3]
+        assert db.worker() is False
+        with time_budget(5):
+            pool.database(first)
+            pool.database(second)
+            pool.database(third)
+            assert pool.current == third
+            assert pool.log_context() == {"stand": "dev1", "schema": "billing"}
+            assert (pool.open_count(), pool.limit) == (2, 2)  # trimmed, as by any call of the calling thread
+        assert db.worker() is False
+
+    def test_a_connection_taken_under_a_time_budget_is_closed_when_its_section_changes(self, tmp_path: Path) -> None:
+        """The calling thread under a budget used to stay a user of the connection for good: a section that changed
+        then never got its old connection closed, since the thread is always alive."""
+        file = write(tmp_path / "stands.conf", sections(port="5432"))
+        pool = Pool(loaded(STANDS_ON, [file]), {})
+        first = pool.registry.targets[0]
+        with time_budget(5):
+            pool.database(first)
+        assert pool.open_count() == 1
+        write(file, sections(port="65432"))
+        assert pool.refresh()
+        pool.database(first)  # the section as the registry holds it now: another connection
         assert pool.open_count() == 1
 
 
@@ -377,6 +410,24 @@ class TestOfflineTools:
         )
         assert first["outcome"] == "unavailable"
         assert ("stand" in second, second["role"]) == (False, None)  # not the previous call's login
+
+    def test_the_query_log_of_db_health_names_the_stand_the_schema_and_the_login(
+        self, pool: Pool, tmp_path: Path
+    ) -> None:
+        """db_health works under a time budget, and the calling thread was taken for a stand's thread of a call over
+        several stands (Pool.database): its query-log line had no stand, schema, role or database (ADR 0005)."""
+        log = tmp_path / "queries.jsonl"
+        tools = by_name(build_stand_tools(pool, str(ROOT), query_log=QueryLog(str(log), pool)))
+        lines = tools["db_health"].call({"stand": "dev1", "schema": "shipping"}).splitlines()
+        assert lines[0] == "dev1 / orders / shipping"
+        entry = json.loads(log.read_text(encoding="utf-8"))
+        assert (entry["stand"], entry["schema"], entry["role"], entry["database"]) == (
+            "dev1",
+            "shipping",
+            "shipping",
+            "orders",
+        )
+        assert entry["outcome"] == "ok"
 
 
 def test_the_stand_argument_names_the_stands_of_the_registry(registry: Registry, tmp_path: Path) -> None:
