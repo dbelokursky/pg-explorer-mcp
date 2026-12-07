@@ -25,7 +25,20 @@ import pytest
 
 import pg_explorer_mcp  # noqa: F401  (puts the vendored packages, pg8000 among them, on sys.path)
 from pg_explorer_mcp import i18n, passwords
-from tests.helpers import Memory, PsqlFile, unreachable_database_env
+from pg_explorer_mcp.stand_tools import build_stand_tools
+from pg_explorer_mcp.stands import Pool, Registry
+from pg_explorer_mcp.tools import Tool
+from tests.helpers import (
+    ROOT,
+    STANDS_ON,
+    Memory,
+    PsqlFile,
+    by_name,
+    loaded,
+    sections,
+    unreachable_database_env,
+    write,
+)
 
 IT_VARIABLES = ("PG_EXPLORER_MCP_IT", "PG_MCP_IT")  # the second name is the one before 0.8.0
 DEFAULT_IMAGE = "postgres:16"
@@ -125,6 +138,25 @@ def unreachable_env() -> dict[str, str]:
     return unreachable_database_env()
 
 
+@pytest.fixture
+def registry(tmp_path: Path) -> Registry:
+    """The six stands of tests/helpers.py, read from a stands.conf in tmp_path (ADR 0006)."""
+    return loaded(STANDS_ON, [write(tmp_path / "stands.conf", sections())])
+
+
+@pytest.fixture
+def pool(tmp_path: Path, unreachable_env: dict[str, str]) -> Pool:
+    """The registry's stands, every one on a local port where nothing listens."""
+    own = write(tmp_path / "stands.conf", sections(host="127.0.0.1", port=unreachable_env["PGPORT"]))
+    return Pool(loaded(STANDS_ON, [own]), unreachable_env)
+
+
+@pytest.fixture
+def tools(pool: Pool) -> dict[str, Tool]:
+    """The stand tools of the pool, by name."""
+    return by_name(build_stand_tools(pool, str(ROOT)))
+
+
 @pytest.fixture(scope="session")
 def own_postgres() -> object | None:
     """The container this run started, or None when the database came from outside.
@@ -186,3 +218,9 @@ def _copy_into(wrapped: Any, path: str, data: bytes) -> None:
         info.size = len(data)
         archive.addfile(info, BytesIO(data))
     wrapped.put_archive("/tmp", stream.getvalue())  # noqa: S108  (the container's /tmp)
+
+
+@pytest.fixture
+def settings_path(tmp_path: Path) -> Path:
+    """Where a client would keep its settings, under a home of the test's own (tests/test_install*.py)."""
+    return tmp_path / ".gigacode" / "settings.json"
