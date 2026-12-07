@@ -22,6 +22,7 @@ from pg_explorer_mcp import compare, db, health, stand_tools
 from pg_explorer_mcp.db import (
     Database,
     DatabaseUnavailableError,
+    QueryFailedError,
     time_budget,
 )
 from pg_explorer_mcp.queries import SavedQueries
@@ -31,6 +32,7 @@ from pg_explorer_mcp.stands import (
     Call,
     Pool,
     Registry,
+    StandError,
 )
 from pg_explorer_mcp.tools import ALL_SCHEMAS_SQL, PROFILES, Tool, ToolError, build_tools
 from tests.helpers import ROOT, STANDS_ON, by_name, loaded, rpc, sections, write
@@ -448,6 +450,91 @@ class TestOfflineTools:
         with pytest.raises(ToolError) as caught:
             tools["describe_table"].call({"stand": "dev2", "table": "invoices"})
         assert "No table or view" not in str(caught.value)
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("list_tables", {}),
+            ("search_schema", {"text": "parcel"}),
+            ("describe_table", {"table": "parcels"}),
+            ("sample_rows", {"table": "parcels"}),
+            ("schema_diagram", {}),
+            ("explain_query", {"query": "SELECT 1"}),
+            ("run_select", {"query": "SELECT 1"}),
+        ],
+    )
+    def test_a_failure_on_one_stand_names_the_stand_the_database_and_the_schema(
+        self, pool: Pool, tool: str, arguments: dict[str, Any]
+    ) -> None:
+        """Tool.call flattens the exception into its text: the answer said only why, not where the server had connected.
+
+        db_health is not here: its report says a database is unavailable in its own lines, under the label.
+        """
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call({"stand": "dev1", "schema": "shipping", "database": "orders", **arguments})
+        assert str(caught.value).startswith("dev1 / orders / shipping: Nothing accepts connections at 127.0.0.1:")
+
+    def test_a_table_no_database_could_be_looked_for_names_the_stand_and_the_database(
+        self, tools: dict[str, Tool]
+    ) -> None:
+        """Without schema the server asks database after database: the failure names the stand and the last of them."""
+        with pytest.raises(ToolError) as caught:
+            tools["describe_table"].call({"stand": "dev1", "table": "parcels"})
+        assert str(caught.value).startswith("dev1 / orders: Nothing accepts connections at 127.0.0.1:")
+
+    def test_a_named_failure_keeps_its_outcome_in_the_query_log(
+        self, pool: Pool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        log = tmp_path / "queries.jsonl"
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst", query_log=QueryLog(str(log), pool)))
+        arguments = {"stand": "dev1", "schema": "shipping", "database": "orders"}
+        with pytest.raises(ToolError, match=r"^dev1 / orders / shipping: Nothing accepts connections"):
+            tools["run_select"].call({**arguments, "query": "SELECT 1"})
+
+        def query(self: Database, sql: str, **params: Any) -> list[tuple[Any, ...]]:  # noqa: ARG001
+            raise QueryFailedError("canceling statement due to statement timeout (SQLSTATE 57014)")
+
+        monkeypatch.setattr(Database, "query", query)
+        with pytest.raises(ToolError, match=r"^dev1 / orders / shipping: canceling statement due to statement timeout"):
+            tools["describe_table"].call({**arguments, "table": "parcels"})
+        unreachable, failed = (json.loads(line) for line in log.read_text(encoding="utf-8").splitlines())
+        assert [
+            (entry["outcome"], entry["stand"], entry["schema"], "stands" in entry) for entry in (unreachable, failed)
+        ] == [
+            ("unavailable", "dev1", "shipping", False),
+            ("error", "dev1", "shipping", False),
+        ]
+        assert failed["message"].startswith("dev1 / orders / shipping: canceling statement")
+
+    def test_a_failure_is_two_lines_and_an_outcome(self, pool: Pool) -> None:
+        """One rule for every tool that asks several stands: the label and why under it, and how it counts."""
+        assert stand_tools.failure(pool, "dev1", "dev1 / orders / billing", StandError("no schema")) == [
+            "dev1 / orders / billing",
+            "  no schema",
+        ]
+        assert stand_tools.failure(pool, "dev2", None, DatabaseUnavailableError("down", host_down=True)) == [
+            "dev2",
+            "  down",
+        ]
+        assert stand_tools.failure(pool, "ift1", "ift1 / orders / billing", RuntimeError("a bug")) == [
+            "ift1 / orders / billing",
+            "  a bug",
+        ]
+        assert pool.outcomes == {"dev1": "error", "dev2": "unavailable", "ift1": "error"}
+
+    def test_a_database_whose_catalog_fails_is_a_line_under_its_label_and_an_error(
+        self, pool: Pool, tools: dict[str, Tool], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def query(self: Database, sql: str, **params: Any) -> list[tuple[Any, ...]]:  # noqa: ARG001
+            raise QueryFailedError("canceling statement due to statement timeout (SQLSTATE 57014)")
+
+        monkeypatch.setattr(Database, "query", query)
+        assert tools["search_schema"].call({"stands": "dev2", "text": "order"}).splitlines() == [
+            "dev2 / orders",
+            "  canceling statement due to statement timeout (SQLSTATE 57014)",
+        ]
+        assert pool.outcomes == {"dev2": "error"}
 
     def test_a_schema_in_the_table_name_picks_the_login(self, pool: Pool, tools: dict[str, Tool]) -> None:
         with pytest.raises(ToolError):
