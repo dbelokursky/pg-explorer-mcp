@@ -554,9 +554,12 @@ def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.nati
         conn.run(f"SET statement_timeout = {int(settings.statement_timeout_ms)}")
         if settings.search_path:
             conn.run(f"SET search_path = {_quote_ident(settings.search_path)}, public")
-    except pg8000.exceptions.Error as exc:
-        conn.close()
-        raise DatabaseUnavailableError(t("db.session_setup", error=exc)) from exc
+    except (pg8000.exceptions.Error, OSError) as exc:
+        # The first read of an answer is outside pg8000's own try (core._read): a socket that times out or
+        # drops there raises its OSError itself. The session is gone either way, and closing it may fail too.
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise DatabaseUnavailableError(t("db.session_setup", error=exc), host_down=_host_down(exc)) from exc
     return conn
 
 

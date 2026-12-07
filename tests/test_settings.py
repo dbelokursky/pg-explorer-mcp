@@ -7,7 +7,7 @@ import ssl
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pg8000.exceptions
 import pytest
@@ -218,6 +218,64 @@ def test_a_connection_whose_socket_is_elsewhere_still_gets_its_session_set_up() 
     settings = Settings.from_env({"PGUSER": "app", "PGPASSFILE": os.devnull})
     assert db._prepared(conn, settings) is conn
     assert conn.statements[0] == "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
+
+
+class FailingSetup(FakeConnection):
+    """A connection whose first statement of the session setup fails as the driver reports it; close() may fail too."""
+
+    def __init__(self, failure: Exception, *, close_fails: bool = False) -> None:
+        super().__init__()
+        self.failure = failure
+        self.close_fails = close_fails
+        self.closed = 0
+
+    def run(self, sql: str, **params: object) -> list[object]:  # noqa: ARG002
+        raise self.failure
+
+    def close(self) -> None:
+        self.closed += 1
+        if self.close_fails:
+            raise pg8000.exceptions.InterfaceError("network error")
+
+
+class TestSessionSetup:
+    """The session is set up after the login: what fails there is a failure of the driver too (ADR 0001)."""
+
+    ENV: ClassVar[dict[str, str]] = {"PGUSER": "app", "PGPASSFILE": os.devnull}
+
+    def test_a_socket_that_times_out_during_the_setup_closes_the_session_and_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first read of an answer is outside pg8000's own try: the raw socket.timeout escaped as an internal
+        error, and the session was never closed."""
+        conn = FailingSetup(socket.timeout("timed out"))
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: conn)
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session: timed out") as caught:
+            Database(self.ENV).query("SELECT 1")
+        assert caught.value.host_down is True  # nothing answered: another login on that host would wait as long
+        assert conn.closed == 1
+
+    @pytest.mark.parametrize(
+        ("failure", "down"),
+        [
+            (socket.timeout("timed out"), True),
+            (pg8000.exceptions.InterfaceError("network error"), False),
+            (pg8000.exceptions.DatabaseError({"C": "54000", "M": "too many connections"}), False),
+        ],
+        ids=["socket-timeout", "network-error", "server-refused"],
+    )
+    def test_a_session_that_cannot_close_does_not_hide_why_the_setup_failed(
+        self,
+        failure: Exception,
+        down: bool,  # noqa: FBT001
+    ) -> None:
+        """close() of a session that is gone raises InterfaceError of its own: it used to replace the explanation."""
+        conn = FailingSetup(failure, close_fails=True)
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session") as caught:
+            db._prepared(conn, Settings.from_env(self.ENV))
+        assert conn.closed == 1
+        assert caught.value.__cause__ is failure
+        assert caught.value.host_down is down
 
 
 class TestEveryCallIsOneTransaction:
