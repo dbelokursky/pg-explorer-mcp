@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ from pg_explorer_mcp.db import Database
 from pg_explorer_mcp.diagram import (
     FOREIGN_KEYS_SQL,
     KEYS_SQL,
+    RESERVED,
     SCHEMA_TABLES_SQL,
     TABLE_COLUMNS_SQL,
     TABLES_BY_OID_SQL,
@@ -121,7 +123,7 @@ SHOP = [
 ]
 
 
-def catalog(sql: str, **params: Any) -> list[tuple[Any, ...]]:
+def catalog(sql: str, **params: Any) -> list[Sequence[Any]]:
     """What PostgreSQL would answer each query with, from the tables above."""
     if sql is SCHEMA_TABLES_SQL:
         found = [(oid, schema, name) for oid, (schema, name) in TABLES.items() if schema == params["schema"]]
@@ -150,7 +152,7 @@ def catalog(sql: str, **params: Any) -> list[tuple[Any, ...]]:
 
 @pytest.fixture
 def db(monkeypatch: pytest.MonkeyPatch) -> Database:
-    def query(self: Database, sql: str, **params: Any) -> list[tuple[Any, ...]]:  # noqa: ARG001
+    def query(self: Database, sql: str, **params: Any) -> list[Sequence[Any]]:  # noqa: ARG001
         return catalog(sql, **params)
 
     monkeypatch.setattr(Database, "query", query)
@@ -161,10 +163,81 @@ def by_name(tools: list[Tool]) -> dict[str, Tool]:
     return {tool.name: tool for tool in tools}
 
 
+Answer = Callable[..., list[Sequence[Any]]]
+
+
+class Catalog(Database):
+    """Answers every query through the function given: the catalog above, or the same as a lesser role sees it."""
+
+    def __init__(self, answer: Answer) -> None:
+        super().__init__({})
+        self.answer = answer
+
+    def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
+        return self.answer(sql, **params)
+
+
+UNREADABLE = 5  # hr.employees for a role without SELECT on it: PostgreSQL leaves it out of every query but the keys
+SALARIES = (9, "shop", "salaries")  # a table that refers to hr.employees: from orders only by way of it
+
+
+def closed(answer: Answer) -> Answer:
+    """The same catalog under a role that may not read hr.employees; the foreign keys to it are still listed."""
+
+    def query(sql: str, **params: Any) -> list[Sequence[Any]]:
+        rows = answer(sql, **params)
+        if sql in (TABLES_BY_OID_SQL, TABLE_COLUMNS_SQL, KEYS_SQL):
+            return [row for row in rows if row[0] != UNREADABLE]
+        return rows
+
+    return query
+
+
+def with_salaries(sql: str, **params: Any) -> list[Sequence[Any]]:
+    """The catalog with salaries (9), a table of shop that refers to hr.employees.
+
+    The listing of the schema knows nothing of it: it is reached through the keys only.
+    """
+    asked = params.get("oids", [])
+    if "oids" in params:
+        params = {**params, "oids": [oid for oid in asked if oid != 9]}
+    rows = catalog(sql, **params)
+    if sql is FOREIGN_KEYS_SQL and 5 in asked:
+        return [*rows, (9, 5, ["employee_id"], ["id"], True)]
+    if 9 not in asked:
+        return rows
+    if sql is TABLES_BY_OID_SQL:
+        return [*rows, SALARIES]
+    if sql is TABLE_COLUMNS_SQL:
+        return [*rows, (9, "employee_id", "integer", True, None)]
+    return rows
+
+
 class TestSchema:
     def test_keys_and_relationships_with_the_tables_of_other_schemas_it_refers_to(self, db: Database) -> None:
         """What refers to the schema from elsewhere (audit.events) stays out; what it refers to (hr) is in."""
         assert schema_diagram(db, "shop", None, None, None) == SHOP
+
+    def test_a_table_the_role_may_not_read_is_not_drawn_with_its_columns_nor_linked(self) -> None:
+        """hr.employees without SELECT on it stays out whole, as it does in describe_table and list_tables."""
+        assert schema_diagram(Catalog(closed(catalog)), "shop", None, None, None) == [
+            "erDiagram",
+            "  %% schema shop: 6 tables, 4 relationships",
+            *SHOP[2:14],
+            "  orders {",
+            "    integer id PK",
+            "    integer customer_id FK",
+            "  }",
+            *SHOP[19:22],
+            *SHOP[25:29],
+        ]
+        everything = schema_diagram(Catalog(closed(catalog)), "shop", None, None, "all")
+        assert "employees" not in "\n".join(everything)  # neither its name nor its columns
+        assert "full_name" not in "\n".join(everything)
+
+    @pytest.mark.parametrize("sql", [SCHEMA_TABLES_SQL, TABLES_BY_OID_SQL, TABLE_COLUMNS_SQL, KEYS_SQL])
+    def test_every_query_asks_what_the_role_reads(self, sql: str) -> None:
+        assert "has_table_privilege(c.oid, 'SELECT') AND has_schema_privilege(n.oid, 'USAGE')" in sql
 
     def test_every_column_with_its_comment(self, db: Database) -> None:
         lines = schema_diagram(db, "shop", None, None, "all")
@@ -256,6 +329,19 @@ class TestAroundATable:
         lines = schema_diagram(db, "hr", "employees", None, None)
         assert lines[1] == "  %% hr.employees and its neighbours within 1 foreign key: 2 tables, 1 relationship"
         assert lines[-1] == '  "shop.orders" }o--o| employees : manager_id'
+
+    def test_nothing_is_reached_by_way_of_a_table_the_role_may_not_read(self) -> None:
+        """salaries refers to hr.employees: two keys from orders, but only through a table the role cannot read."""
+        lines = schema_diagram(Catalog(with_salaries), "shop", "orders", 2, None)
+        assert lines[1] == "  %% shop.orders and its neighbours within 2 foreign keys: 8 tables, 7 relationships"
+        assert "  salaries {" in lines
+        lines = schema_diagram(Catalog(closed(with_salaries)), "shop", "orders", 2, None)
+        assert lines[1] == "  %% shop.orders and its neighbours within 2 foreign keys: 6 tables, 5 relationships"
+        assert "salaries" not in "\n".join(lines)
+        assert "hr.employees" not in "\n".join(lines)
+        assert schema_diagram(Catalog(closed(catalog)), None, "orders", None, None)[1] == (
+            "  %% shop.orders and its neighbours within 1 foreign key: 5 tables, 4 relationships"
+        )
 
 
 class TestBudget:
@@ -369,7 +455,102 @@ class TestMermaid:
             ('"MyType"', "MyType"),
             ("interval day to second", "interval_day_to_second"),
             ("123weird", "t_123weird"),
+            ("pk", "pk_"),
+            ("UK", "UK_"),
+            ("pk[]", "pk[]"),
         ],
     )
     def test_types_as_mermaid_takes_them(self, data_type: str, expected: str) -> None:
         assert mermaid_type(data_type) == expected
+
+    def test_plain_names_stay_bare(self) -> None:
+        """What rendered before is the same text: a plain schema, its columns and its labels are bare."""
+        orders = Table(
+            1, "shop", "orders", [Column("id", "integer", True), Column("customer_id", "integer", True)], ("id",)
+        )
+        customers = Table(2, "shop", "customers", [Column("id", "integer", True)], ("id",))
+        key = ForeignKey(1, 2, ("customer_id",), ("id",), True)
+        assert render(Model("shop", {1: orders, 2: customers}, [key])) == [
+            "erDiagram",
+            "  customers {",
+            "    integer id PK",
+            "  }",
+            "  orders {",
+            "    integer id PK",
+            "    integer customer_id FK",
+            "  }",
+            "  orders }o--|| customers : customer_id",
+        ]
+
+    @pytest.mark.parametrize(
+        "word", sorted({case for kept in RESERVED for case in (kept, kept.upper(), kept.capitalize())})
+    )
+    def test_a_word_mermaid_keeps_for_itself_is_quoted_as_an_entity_and_as_a_label(self, word: str) -> None:
+        """A bare class, style, erDiagram, u, classDef, one, many or to broke the whole diagram, in any case."""
+        tickets = Table(1, "shop", word, [Column("id", "integer", True), Column(word, "integer", True)], ("id",))
+        last = Table(2, "shop", "zzz", [Column("id", "integer", True)], ("id",))  # drawn after every word above
+        key = ForeignKey(1, 2, (word,), ("id",), True)
+        assert render(Model("shop", {1: tickets, 2: last}, [key])) == [
+            "erDiagram",
+            f'  "{word}" {{',
+            "    integer id PK",
+            f"    integer {word} FK",
+            "  }",
+            "  zzz {",
+            "    integer id PK",
+            "  }",
+            f'  "{word}" }}o--|| zzz : "{word}"',
+        ]
+
+    @pytest.mark.parametrize(
+        ("name", "quoted"),
+        [
+            ("100%", '"100％"'),
+            ("a\\b", '"a＼b"'),
+            ("a\tb", '"a b"'),
+            ("a\nb", '"a b"'),
+            ("a\x00b", '"a b"'),
+            ('sa"le 50%\\', '"sa\'le 50％＼"'),
+        ],
+    )
+    def test_what_a_quoted_name_cannot_hold_goes_as_what_mermaid_reads_the_same(self, name: str, quoted: str) -> None:
+        """Mermaid's quoted name ends at %, a backslash or a control character: the diagram did not render."""
+        last = Table(1, "shop", "zzz", [Column("id", "integer", True)], ("id",))  # drawn after every name above
+        odd = Table(2, "shop", name, [Column("id", "integer", True)], ("id",))
+        key = ForeignKey(2, 1, (name,), ("id",), True)
+        assert render(Model("shop", {1: last, 2: odd}, [key])) == [
+            "erDiagram",
+            f"  {quoted} {{",
+            "    integer id PK",
+            "  }",
+            "  zzz {",
+            "    integer id PK",
+            "  }",
+            f"  {quoted} }}o--|| zzz : {quoted}",
+        ]
+
+    def test_an_attribute_or_a_type_named_pk_fk_or_uk_gets_a_trailing_underscore(self) -> None:
+        """pk, fk and uk, in any case, are Mermaid's key markers: as a column's name or type the line did not parse."""
+        orders = Table(
+            1,
+            "shop",
+            "orders",
+            [
+                Column("pk", "text", True),
+                Column("Pk", "Pk", True),
+                Column("flag", "UK", False),
+                Column("id", "integer", True),
+                Column("1uk", "text", False),
+            ],
+            ("pk",),
+        )
+        assert render(Model("shop", {1: orders}, []), "all") == [
+            "erDiagram",
+            "  orders {",
+            "    text pk_ PK",
+            "    Pk_ Pk_",
+            "    UK_ flag",
+            "    integer id",
+            "    text _1uk",
+            "  }",
+        ]
