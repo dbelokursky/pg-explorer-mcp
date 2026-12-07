@@ -233,10 +233,12 @@ The agent then gets the tools of every entry, and the `status` of each names its
 
 #### Other agents and editors
 
-`--client` registers the server with other MCP clients as well, in each one's own file and format:
+`--client` registers the server with other MCP clients as well, in each one's own file and format (without it
+the server goes to GigaCode CLI):
 
 | `--client` | Where the entry goes |
 |---|---|
+| `gigacode` | `~/.gigacode/settings.json`: GigaCode CLI, where the server goes when `--client` is not given |
 | `qwen` | `~/.qwen/settings.json` |
 | `vscode` | the user `mcp.json` of VS Code (GitHub Copilot agent mode), under `servers` |
 | `cursor` | `~/.cursor/mcp.json` |
@@ -257,7 +259,8 @@ python3 install.py --client vscode --print    # only show the entry and where it
 `--print` suits a client this list lacks, or a file you would rather edit yourself. A file with comments
 is never rewritten: `install.py` prints what to add instead. Run at a terminal, `install.py` notices the
 other clients installed on this machine once it has registered the server and offers to add it there
-too. The extension (the context and the `/pg:` commands) exists for Qwen Code only.
+too. The extension (the context and the `/pg:` commands) exists for Qwen Code and for GigaCode CLI, the
+client Qwen Code is the open-source base of.
 
 ### 6. The extension
 
@@ -1149,8 +1152,8 @@ a table PostgreSQL has never analyzed looks exactly like an empty one, so `list_
 client must connect to the server and see the extension.
 
 **Will another MCP client do?** Yes, any client that starts servers over stdio. `install.py --client`
-writes the entry for VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude Desktop and
-JetBrains ([other agents and editors](#other-agents-and-editors)); for any other client,
+writes the entry for GigaCode CLI, VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude
+Desktop, Junie and JetBrains ([other agents and editors](#other-agents-and-editors)); for any other client,
 `install.py --client cursor --print` shows the command, the arguments and the `PG*` variables to give it.
 
 **Why does the agent answer in the wrong language?** The model chooses the language of its answers;

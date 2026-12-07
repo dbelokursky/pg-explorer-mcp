@@ -5,9 +5,9 @@ Bring the user's stand connections into pg-explorer-mcp: from DBeaver, from Data
 (IntelliJ IDEA, PyCharm and the like), or from a `pg_service.conf` file they name.
 
 1. Find the pg-explorer-mcp folder and Python the way `/pg:setup` does (the `status` tool's first line, or
-   `mcpServers.pg.args` in the agent settings, or ask).
-2. Preview first, never write first: run `<python> <pg-explorer-mcp folder>/install.py import dbeaver` (add
-   `--lang ru` if the user writes in Russian; `install.py import datagrip` for DataGrip and the other
+   `mcpServers.pg.args` in the agent's settings file, or ask).
+2. Preview first, never write first: run `<python> <pg-explorer-mcp folder>/install.py import dbeaver --client qwen`
+   for Qwen Code (`--lang ru` if the user writes in Russian; `install.py import datagrip` for DataGrip and the other
    JetBrains IDEs; `install.py import pg-service <file>` for a service file; `--workspace <folder>` when
    DBeaver keeps its `data-sources.json` elsewhere). The output lists the connections that would go
    into the stands registry as `[stand.database.schema]`, how many passwords would go into the password
@@ -18,6 +18,8 @@ Bring the user's stand connections into pg-explorer-mcp: from DBeaver, from Data
    data sources of a project of code, add `--project <project folder>`. The IDEs keep passwords in the
    system keychain or KeePass, which the import never reads: the preview marks those connections and
    names the `install.py password` command for each. The user runs it in a terminal, never in the chat.
+   `--client` names the agent whose settings get the `pg-stands` entry in step 4: `qwen` for Qwen Code,
+   `gigacode` for GigaCode CLI, which is the default when the option is not given.
 3. Show the user the preview and ask whether to write it. A connection whose folder, name and host
    match no stand pattern gets its own name as the stand (`IFT-Caldera` becomes `ift-caldera`), and the
    preview marks such lines; if the user wants a numbered stand instead, ask how the stand is named in
@@ -25,7 +27,9 @@ Bring the user's stand connections into pg-explorer-mcp: from DBeaver, from Data
    default is `(dev|ift)[-_ ]?\d+`, and a separator between the letters and the number is dropped.
 4. Only after the user says yes, run the same command with `--write`. It writes the registry
    (`~/.pg-explorer-mcp/stands.conf`), keeping a dated copy, puts the passwords into the password store of
-   the system, and registers the `pg-stands` entry next to `pg` with `PG_EXPLORER_MCP_STANDS=*`. With
+   the system, and registers the `pg-stands` entry next to `pg` in the agent named by `--client`
+   (`~/.qwen/settings.json` for Qwen Code, `~/.gigacode/settings.json` for GigaCode CLI) with
+   `PG_EXPLORER_MCP_STANDS=*`. With
    `--prune` the registry is replaced instead of added to. Where the system has no password store, an
    import with passwords is refused and says so; tell the user what it printed.
 5. Tell the user to restart the agent, then check with the `status` tool of `pg-stands`: it lists the
