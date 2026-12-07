@@ -84,3 +84,13 @@ def test_the_header_tells_whose_pushes_start_no_run() -> None:
     header = text("tests.yml").split("\non:", 1)[0]
     assert "github-actions[bot]" in header
     assert "A push to develop or main runs the whole set" not in header
+
+
+def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -> None:
+    """CONTRIBUTING said the archive is built in every pull request; the workflow builds it on paths, and the
+    list drifts."""
+    filters = text("release.yml").split("    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+    paths = re.findall(r"^      - (\S+)$", filters, flags=re.MULTILINE)
+    assert paths, "release.yml filters its pull requests by no path: the paragraph says why it does"
+    release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Выпуск\n", 1)[1]
+    assert [path for path in paths if path not in release] == []

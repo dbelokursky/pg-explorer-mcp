@@ -165,9 +165,12 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 `.gitattributes`), распаковывает архив и запускает из него `install.py --check` без базы
 (`scripts/release.py check`), считает `SHA256SUMS` и публикует GitHub Release с заметками из раздела
 этой версии в `CHANGELOG.md`. Так pg-explorer-mcp берут пользователи без git (README, шаг 1). Та же сборка с
-проверкой, но без публикации, идёт в каждом PR и при ручном запуске — `gh workflow run release.yml
---ref <ветка>` (флаг `build_only` включён по умолчанию; снимать его есть смысл только на теге, чтобы
-опубликовать выпуск повторно); архив остаётся в артефактах запуска. По имени файла GitHub находит для
+проверкой, но без публикации, идёт не в каждом PR, а в том, который меняет то, из чего собирается архив или чем
+он проверяется, — фильтр `pull_request: paths:` в `release.yml`: `.github/workflows/release.yml`, `.gitattributes`,
+`scripts/release.py`, `tests/test_release.py`, `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`,
+`gigacode-extension.json`, `qwen-extension.json`, `CHANGELOG.md`, `install.py`, `run.py`. При ручном запуске —
+`gh workflow run release.yml --ref <ветка>` (флаг `build_only` включён по умолчанию; снимать его есть смысл
+только на теге, чтобы опубликовать выпуск повторно); архив остаётся в артефактах запуска. По имени файла GitHub находит для
 ручного запуска только workflow из `main`; пока его там нет, подойдёт числовой id из
 `gh api repos/dbelokursky/pg-explorer-mcp/actions/workflows`:
 `gh api -X POST repos/dbelokursky/pg-explorer-mcp/actions/workflows/<id>/dispatches -f ref=<ветка> -f 'inputs[build_only]=true'`.
@@ -180,7 +183,7 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 | `src/pg_explorer_mcp/_vendor/` | pg8000 и его зависимости на чистом Python, как их выпустили на PyPI |
 | `run.py` | запуск из клона репозитория: `python -I run.py` |
 | `install.py` | регистрация сервера в настройках агента |
-| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` |
+| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` и в `install_helpers.py` (что делят тесты `install.py`) |
 | `scripts/` | служебные скрипты разработки |
 | `docs/adr/` | принятые решения и их причины |
 
