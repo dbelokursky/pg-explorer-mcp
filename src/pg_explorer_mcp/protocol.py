@@ -98,7 +98,7 @@ class Server:
             return _encode(_error(None, PARSE_ERROR, f"Parse error: the message exceeds {MAX_MESSAGE_BYTES} bytes"))
         try:
             message = json.loads(line, parse_constant=_reject_constant)
-        except ValueError:
+        except (ValueError, RecursionError):  # nested deeper than the scanner goes, a line raises RecursionError
             return _encode(_error(None, PARSE_ERROR, "Parse error: the line is not valid JSON"))
         if isinstance(message, list):
             # Batches exist only in revision 2025-03-26; answering them costs nothing. An empty

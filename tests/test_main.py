@@ -10,7 +10,7 @@ from typing import BinaryIO, cast
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
-from pg_explorer_mcp.protocol import MAX_MESSAGE_BYTES
+from pg_explorer_mcp.protocol import MAX_MESSAGE_BYTES, PARSE_ERROR
 from tests.helpers import ROOT, rpc
 
 
@@ -26,6 +26,20 @@ def test_main_answers_every_request_until_input_ends(unreachable_env: dict[str, 
     replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert [reply["id"] for reply in replies] == [1, 2]
     assert "database: unavailable" in replies[1]["result"]["content"][0]["text"]
+
+
+def test_a_line_nested_deeper_than_the_json_scanner_goes_kills_nothing_and_the_next_line_is_answered(
+    unreachable_env: dict[str, str],
+) -> None:
+    """json.loads of a deeply nested line raises RecursionError, which handle_line did not catch: main() died, and
+    the agent lost its server over one line. It is one parse-error line now; the next request is answered."""
+    deep = b"[" * 1_000_000 + b"]" * 1_000_000  # past the C recursion limit of the scanner on every Python here
+    stdin = io.BytesIO(deep + b"\n" + json.dumps(rpc(1, "tools/list")).encode() + b"\n")
+    stdout = io.BytesIO()
+    assert entry.main(stdin, stdout, env=unreachable_env) == 0
+    parse_error, listed = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert parse_error["error"]["code"] == PARSE_ERROR
+    assert (listed["id"], "tools" in listed["result"]) == (1, True)
 
 
 def test_checkout_is_reported_as_the_install_dir() -> None:
