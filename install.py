@@ -110,24 +110,28 @@ def server_entry(profile: str | None = None, language: str | None = None, name: 
     return entry
 
 
-def register(settings_path: str | Path, entry: dict[str, Any], name: str = SERVER_NAME) -> None:
-    """Write the entry into the settings file, under its name, keeping a dated copy of the old file (user_files)."""
-    path = Path(settings_path)
-    settings: Any = {}
-    if path.exists():
-        text = path.read_text(encoding="utf-8")
-        try:
-            settings = json.loads(text) if text.strip() else {}
-        except ValueError:
-            settings = None
-        if not isinstance(settings, dict) or not isinstance(settings.get("mcpServers", {}), dict):
-            snippet = json.dumps({"mcpServers": {name: entry}}, indent=2, ensure_ascii=False)
-            sys.exit(t("install.not_json", path=path, snippet=snippet))
-    settings.setdefault("mcpServers", {})[name] = entry
-    backup = place(stage(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n"))
+def register(settings_path: str | Path, entry: dict[str, Any], name: str = SERVER_NAME) -> bool:
+    """Write the entry into the settings file of GigaCode CLI or Qwen Code, under its name.
+
+    False when the file was left alone. Both clients keep the same file and read the same entry (CLIENTS["gigacode"]
+    and CLIENTS["qwen"] wrap it alike), and it is written as every client's is (clients.write): the old file stays
+    as a dated copy, and a file that is not plain JSON, or cannot be read as UTF-8, is left as it is with the text
+    to add by hand printed, instead of a traceback or an exit.
+    """
+    return _write(clients.CLIENTS["gigacode"], Path(settings_path), name, entry)
+
+
+def _write(client: clients.Client, path: Path, name: str, entry: dict[str, Any]) -> bool:
+    """Put the entry into the client's file; what went wrong is said without a traceback."""
+    try:
+        backup = clients.write(client, path, name, entry)
+    except clients.ClientConfigError as exc:
+        print(t("install.not_json", path=path, snippet=exc))
+        return False
     if backup is not None:
         print(t("install.backup", path=backup))
     print(t("install.registered", name=name, path=path))
+    return True
 
 
 def check(entry: dict[str, Any]) -> bool:
@@ -263,29 +267,21 @@ def old_extension(client: str) -> Path | None:
 def install_into(key: str, name: str, entry: dict[str, Any]) -> bool:
     """Register the entry with one client: its file, or the text to paste for a client without one.
 
-    The file is read, merged and written under the lock of user_files, as every writing is: the agent
-    rewrites its settings itself, and another command of ours may.
+    The file is written by clients.write under the lock of user_files, as every writing is: the agent rewrites
+    its settings itself, and another command of ours may. GigaCode CLI and Qwen Code go through register,
+    which writes as the rest do.
     """
     with _writing() as got_in:
         if not got_in:
             return False  # another command is writing: said by _writing, and nothing was registered
         client = clients.CLIENTS[key]
-        if key in SETTINGS_FILES:
-            register(Path(SETTINGS_FILES[key]).expanduser(), entry, name)
-            return True
         path = client.path(shell_env(), Path.home(), name)
         if path is None:
             show(client, name, entry)
             return True
-        try:
-            backup = clients.write(client, path, name, entry)
-        except clients.ClientConfigError as exc:
-            print(t("install.not_json", path=path, snippet=exc))
-            return False
-        if backup is not None:
-            print(t("install.backup", path=backup))
-        print(t("install.registered", name=name, path=path))
-        return True
+        if key in SETTINGS_FILES:
+            return register(path, entry, name)
+        return _write(client, path, name, entry)
 
 
 def show(client: clients.Client, name: str, entry: dict[str, Any]) -> None:

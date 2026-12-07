@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from pg_explorer_mcp import exports, user_files
+from pg_explorer_mcp import exports, imports, user_files
+from pg_explorer_mcp.db import quote_ident
 from pg_explorer_mcp.exports import Connection, Export, ExportRefusedError
 from tests.test_imports import dbeaver_workspace, postgres
 
@@ -105,6 +106,30 @@ class TestConnections:
             tmp_path, "[dev9.orders.billing]\nhost=h\nsslmode=verify-full\nsslrootcert=/etc/my certs/ca.pem\n"
         )
         assert exports.connections(env)[0] == [VERIFIED]
+
+    @pytest.mark.parametrize(
+        ("schema", "dbname", "in_url", "read_back"),
+        [
+            ("billing", "orders", "orders?currentSchema=billing,public", "billing,public"),  # plain names stay plain
+            ("billing", "a+b", "a%2Bb?currentSchema=billing,public", "billing,public"),  # used to read back as "a b"
+            ("billing", "db?x", "db%3Fx?currentSchema=billing,public", "billing,public"),  # and as "db"
+            ("billing", "my db", "my%20db?currentSchema=billing,public", "billing,public"),
+            (
+                "billing",
+                "заказы",
+                "%D0%B7%D0%B0%D0%BA%D0%B0%D0%B7%D1%8B?currentSchema=billing,public",
+                "billing,public",
+            ),
+            ("Billing", "orders", "orders?currentSchema=%22Billing%22,public", '"Billing",public'),
+        ],
+    )
+    def test_the_url_reads_back_as_it_was_written(self, schema: str, dbname: str, in_url: str, read_back: str) -> None:
+        """pgjdbc decodes the name and the values as x-www-form-urlencoded, and passes currentSchema as search_path:
+        unquoted there, Billing became billing, as in an unquoted SET."""
+        item = dataclasses.replace(BILLING, schema=schema, dbname=dbname)
+        url = exports.jdbc_url(item, current_schema=True)
+        assert url == f"jdbc:postgresql://dev7-db.example:5432/{in_url}"
+        assert imports.jdbc_address(url) == ("dev7-db.example", "5432", dbname, {"currentSchema": read_back})
 
 
 class TestSeveralHosts:
@@ -258,6 +283,26 @@ class TestPgService:
         with pytest.raises(ExportRefusedError, match="cannot read"):
             exports.prepare("pg-service", items, env, tmp_path)
 
+    @pytest.mark.parametrize(
+        ("schema", "option"),
+        [
+            ("billing", "search_path=billing,public"),  # a plain lower-case schema: the same text as before
+            ("Billing", 'search_path="Billing",public'),  # unquoted, PostgreSQL folded it to billing
+            ("заказы", 'search_path="заказы",public'),
+            ("1c", 'search_path="1c",public'),
+            ("my schema", 'search_path="my\\ schema",public'),  # the server separates options at whitespace
+            ("a\\b", 'search_path="a\\\\b",public'),  # and reads a backslash as an escape
+            ('we"ird', 'search_path="we""ird",public'),
+        ],
+    )
+    def test_the_schema_is_quoted_in_the_options_when_postgresql_would_fold_it(self, schema: str, option: str) -> None:
+        """The server runs SET search_path = "Billing", public; the export wrote search_path=Billing,public."""
+        item = dataclasses.replace(BILLING, schema=schema)
+        assert exports.search_path_option(schema) == option
+        assert exports.pg_service([item], "").endswith(f"options=-c {option}\n")
+        [entry] = exports.vscode_pgsql([item], {})["pgsql.connections"]
+        assert entry["options"] == f"-c {option}"
+
 
 class TestDBeaver:
     def test_a_folder_per_stand_pgpass_and_the_schema_by_default(self) -> None:
@@ -378,7 +423,7 @@ class TestDataGrip:
         odd = Connection("dev7", "orders", "billing", "h", 5432, "a&b", "u<1>", None)
         shared, local = exports.datagrip([odd])
         url = parse(shared).findtext("component/data-source/jdbc-url")
-        assert url == "jdbc:postgresql://h:5432/a&b?currentSchema=billing,public"
+        assert url == "jdbc:postgresql://h:5432/a%26b?currentSchema=billing,public"  # the import reads a&b back
         assert parse(local).findtext("component/data-source/user-name") == "u<1>"
 
     def test_a_project_keeps_its_other_data_sources_and_comments(self, tmp_path: Path) -> None:
@@ -452,7 +497,7 @@ class TestPgAdmin:
         }
 
     def test_a_quote_in_a_schema_name_is_doubled(self) -> None:
-        assert exports.quote_ident('we"ird') == '"we""ird"'
+        assert quote_ident('we"ird') == '"we""ird"'  # the one quote_ident of the server, in db.py
 
     def test_the_file_goes_next_to_the_registry_and_names_the_password_file_in_full(self, tmp_path: Path) -> None:
         env = {**registry(tmp_path, ""), "PGPASSFILE": str(tmp_path / "secrets" / ".." / "pgpass")}

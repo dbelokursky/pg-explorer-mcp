@@ -171,8 +171,14 @@ CLIENTS: dict[str, Client] = {
 
 
 def server(client: Client, entry: Mapping[str, Any]) -> dict[str, Any]:
-    """The entry as this client wants it: the same command, args and env, its own extra fields."""
-    result = {"command": entry["command"], "args": list(entry["args"]), "env": dict(entry["env"])}
+    """The entry as this client wants it: the same command, args and env, its own extra fields.
+
+    An entry without env (nothing to pass on) stays without one: the file holds exactly what the entry is.
+    """
+    result: dict[str, Any] = {"command": entry["command"], "args": list(entry["args"])}
+    env = dict(entry.get("env", {}))
+    if env:
+        result["env"] = env
     if client.timeout and "timeout" in entry:
         result["timeout"] = entry["timeout"]
     if client.style == VSCODE:
@@ -205,7 +211,7 @@ def continue_block(name: str, one: Mapping[str, Any]) -> str:
     lines.append(f"    command: {json.dumps(one['command'], ensure_ascii=False)}")
     lines.append("    args:")
     lines.extend(f"      - {json.dumps(arg, ensure_ascii=False)}" for arg in one["args"])
-    if one["env"]:
+    if one.get("env"):
         lines.append("    env:")
         lines.extend(
             f"      {json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}" for key, value in one["env"].items()
@@ -216,7 +222,8 @@ def continue_block(name: str, one: Mapping[str, Any]) -> str:
 def write(client: Client, path: Path, name: str, entry: Mapping[str, Any]) -> Path | None:
     """Put the server into the client's file, keeping a dated copy of the old file; the copy's path, if any.
 
-    A file that is not plain JSON (comments, say) is left alone: ClientConfigError carries the snippet.
+    A file that is not plain JSON (comments, say), or that cannot be read as UTF-8, is left alone:
+    ClientConfigError carries the snippet.
     The text waits next to the file in a file of its own and takes the file's place in one rename
     (user_files): two commands writing one file do not write into one waiting file, and the file is
     never missing while it is replaced. The commands of install.py write one at a time (its lock).
@@ -234,10 +241,16 @@ def write(client: Client, path: Path, name: str, entry: Mapping[str, Any]) -> Pa
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
-    """The file's JSON object, {} for a missing or empty file, None for anything else."""
+    """The file's JSON object: {} for a missing or empty file, None for any other.
+
+    None for a file that is not JSON, or that cannot be read as UTF-8: both are left alone the same way.
+    """
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None  # a file in UTF-16 or that cannot be read is left alone, like one with comments
     if not text.strip():
         return {}
     try:

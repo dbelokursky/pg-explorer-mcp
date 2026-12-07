@@ -24,7 +24,11 @@ ALL, KEYS, NONE = "all", "keys", "none"
 DETAILS = (ALL, KEYS, NONE)
 COMMENT_LIMIT = 60  # characters of a column comment inside an attribute line
 
-# The tables of a schema the role can read: SELECT is worth nothing without USAGE on the schema.
+# Every query here asks what the role reads, as list_tables and describe_table do: a table it may select from,
+# in a schema it may enter (SELECT is worth nothing without USAGE on the schema). A table the role may not read
+# is neither named nor drawn with its columns and comments, wherever a foreign key led to it.
+
+# The tables of a schema.
 SCHEMA_TABLES_SQL = """
 SELECT c.oid, n.nspname, c.relname
 FROM pg_catalog.pg_class c
@@ -35,12 +39,13 @@ WHERE n.nspname = CAST(:schema AS text)
 ORDER BY c.relname COLLATE "C"
 """
 
-# The names of tables a foreign key led to.
+# The names of tables a foreign key led to; a table the role may not read is not among them, so it is not linked.
 TABLES_BY_OID_SQL = """
 SELECT c.oid, n.nspname, c.relname
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid = ANY (CAST(:oids AS oid[]))
+  AND has_table_privilege(c.oid, 'SELECT') AND has_schema_privilege(n.oid, 'USAGE')
 ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
 """
 
@@ -60,10 +65,14 @@ WHERE con.contype = 'f'
 ORDER BY con.conrelid, con.conname COLLATE "C"
 """
 
+# The columns of the tables by oid, with their comments: only of the tables the role reads.
 TABLE_COLUMNS_SQL = """
 SELECT a.attrelid, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, col_description(a.attrelid, a.attnum)
 FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE a.attrelid = ANY (CAST(:oids AS oid[])) AND a.attnum > 0 AND NOT a.attisdropped
+  AND has_table_privilege(c.oid, 'SELECT') AND has_schema_privilege(n.oid, 'USAGE')
 ORDER BY a.attrelid, a.attnum
 """
 
@@ -73,12 +82,23 @@ SELECT con.conrelid, con.contype,
        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, n)
              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum ORDER BY k.n)
 FROM pg_catalog.pg_constraint con
+JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE con.conrelid = ANY (CAST(:oids AS oid[])) AND con.contype IN ('p', 'u')
+  AND has_table_privilege(c.oid, 'SELECT') AND has_schema_privilege(n.oid, 'USAGE')
 ORDER BY con.conrelid, con.contype, con.conname COLLATE "C"
 """
 
 # What Mermaid takes without quotes as an entity or a relationship label; anything else goes in quotes.
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Words Mermaid keeps for itself in an erDiagram, in any case: bare, any of them breaks the whole diagram.
+RESERVED = frozenset(("class", "classdef", "style", "erdiagram", "one", "many", "to", "u"))
+# A quoted name ends for Mermaid at %, a backslash or a control character. The first two go as their full-width
+# twins, which read the same; a control character becomes a space.
+_UNQUOTABLE = re.compile(r"[%\\\x00-\x1f\x7f]")
+_FULL_WIDTH = {"%": "\uff05", "\\": "\uff3c"}  # the full-width percent sign and the full-width reverse solidus
+# An attribute's name or type spelled pk, fk or uk, in any case: Mermaid reads it as the key marker, not as a word.
+_MARKER = re.compile(r"(?i)^(pk|fk|uk)$")
 # An attribute name cannot be quoted: letters of any alphabet, digits, _ and - stay, the rest becomes _.
 _ATTRIBUTE_UNSAFE = re.compile(r"[^\w-]")
 # Types with spaces, as format_type writes them, by their SQL aliases.
@@ -152,6 +172,8 @@ def of_schema(db: Database, schema: str) -> Model:
         return Model(schema, {}, [])
     keys = [key for key in _foreign_keys(db, list(tables)) if key.source in tables]
     _name_tables(db, tables, sorted({key.target for key in keys} - set(tables)))
+    # A table the role may not read got no name: it is not drawn, and neither is the key that leads to it.
+    keys = [key for key in keys if key.target in tables]
     _fill(db, tables)
     return Model(schema, tables, keys)
 
@@ -163,9 +185,11 @@ def around(db: Database, oid: int, schema: str, name: str, depth: int) -> Model:
     for _ in range(depth):
         ends = {end for key in _foreign_keys(db, frontier) for end in (key.source, key.target)}
         frontier = sorted(ends - set(tables))
+        _name_tables(db, tables, frontier)
+        # Only the tables that got a name go on: one the role may not read is not drawn, and nothing is reached by it.
+        frontier = [end for end in frontier if end in tables]
         if not frontier:
             break
-        _name_tables(db, tables, frontier)
     keys = [key for key in _foreign_keys(db, list(tables)) if key.source in tables and key.target in tables]
     _fill(db, tables)
     return Model(schema, tables, keys)
@@ -233,8 +257,16 @@ def _entity(model: Model, table: Table) -> str:
 
 
 def _name(text: str) -> str:
-    """A name as Mermaid reads it: bare when it is a plain word, else in double quotes."""
-    return text if _WORD.fullmatch(text) else '"' + text.replace('"', "'") + '"'
+    """A name as Mermaid reads it: bare when it is a plain word that is not Mermaid's own, else in double quotes.
+
+    Mermaid keeps a few words for itself (class, style, to, …) and takes none of them bare as an entity or a
+    label. Inside the quotes its name ends at %, a backslash or a control character: the first two go as
+    their full-width twins, which read the same, and a control character becomes a space.
+    """
+    if _WORD.fullmatch(text) and text.lower() not in RESERVED:
+        return text
+    unquoted = _UNQUOTABLE.sub(lambda match: _FULL_WIDTH.get(match.group(), " "), text.replace('"', "'"))
+    return f'"{unquoted}"'
 
 
 def _attributes(table: Table, foreign: set[tuple[int, str]], detail: str) -> list[str]:
@@ -261,9 +293,14 @@ def _attributes(table: Table, foreign: set[tuple[int, str]], detail: str) -> lis
 
 
 def _attribute_name(name: str) -> str:
-    """A column name as Mermaid takes an attribute: it cannot start with a digit or hold punctuation."""
+    """A column name as Mermaid takes an attribute: it cannot start with a digit, hold punctuation, or be pk, fk or uk.
+
+    The last three, in any case, are Mermaid's key markers and not a name: one gets a trailing _.
+    """
     text = _ATTRIBUTE_UNSAFE.sub("_", name)
-    return text if not text[:1].isdigit() else f"_{text}"
+    if text[:1].isdigit():
+        text = f"_{text}"
+    return f"{text}_" if _MARKER.fullmatch(text) else text
 
 
 def mermaid_type(data_type: str) -> str:
@@ -271,6 +308,7 @@ def mermaid_type(data_type: str) -> str:
 
     Multi-word types go by their SQL aliases (varchar, timestamptz), a modifier with a comma is
     dropped (numeric(10,2) becomes numeric), and the schema of a user-defined type is left out.
+    A type named pk, fk or uk, in any case, is Mermaid's key marker and not a word: it gets a trailing _.
     """
     text = _TIME_ZONE.sub(lambda m: m.group(1) + ("tz" if m.group(3) == "with" else "") + (m.group(2) or ""), data_type)
     for long, short in _TYPE_ALIASES:
@@ -278,4 +316,6 @@ def mermaid_type(data_type: str) -> str:
     text = _TYPE_SCHEMA.sub("", text.replace('"', ""))
     text = _MODIFIER.sub(lambda m: "" if "," in m.group(1) else m.group(0), text)
     text = _TYPE_UNSAFE.sub("_", text.strip())
-    return text if text[:1].isalpha() else f"t_{text}"
+    if not text[:1].isalpha():
+        text = f"t_{text}"
+    return f"{text}_" if _MARKER.fullmatch(text) else text
