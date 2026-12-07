@@ -3,6 +3,7 @@ have a file each: test_install_import, test_install_export, test_install_passwor
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 import install
 from pg_explorer_mcp import clients
 from pg_explorer_mcp.protocol import SUPPORTED_PROTOCOL_VERSIONS
+from pg_explorer_mcp.stands import registry_files
 from tests.helpers import ROOT
 from tests.install_helpers import (
     ENTRY,
@@ -393,3 +395,64 @@ def test_the_other_installed_clients_are_offered_at_a_terminal(
     capsys.readouterr()
     install.offer_clients("pg", entry, besides="gigacode")
     assert capsys.readouterr().out == ""
+
+
+def test_a_line_that_is_not_json_on_the_server_s_stdout_does_not_hide_the_replies(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """stdout is the protocol's, but a stray print of a broken build must not end the check before the replies."""
+    replies = [
+        "not json",
+        json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-11-25"}}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"text": "database: connected to shop"}]}}),
+    ]
+    lines = [f"sys.stdout.write({line!r} + chr(10))" for line in replies]
+    entry = {"command": sys.executable, "args": ["-c", "import sys; " + "; ".join(lines)]}
+    assert install.check(entry) is True
+    out = capsys.readouterr().out
+    assert "protocol 2025-11-25" in out
+    assert "database: connected to shop" in out
+
+
+def test_a_stream_that_cannot_be_reconfigured_is_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
+) -> None:
+    """Through a pipe Python writes in the system code page, which may lack Cyrillic: the streams are switched to
+    replacing what they cannot write, except the ones that have no reconfigure at all."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert install.main(["--client", "cursor", "--print", "--lang", "en"]) == 0
+    assert "for Cursor, add this to" in out.getvalue()
+
+
+def test_a_client_that_keeps_no_file_gets_the_entry_printed_and_counts_as_registered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """JetBrains AI Assistant keeps its servers in its settings window: nothing can be written, and that is no
+    failure."""
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    assert install.install_into("jetbrains", "pg", install.server_entry()) is True
+    out = capsys.readouterr().out
+    assert "JetBrains AI Assistant keeps its servers in the IDE" in out
+    assert '"mcpServers"' in out
+    ours = registry_files(install.shell_env())[0].parent  # the lock lives next to the registry: AppData on Windows
+    written = {child.relative_to(tmp_path).parts[0] for child in tmp_path.iterdir()}
+    assert written == {ours.relative_to(tmp_path).parts[0]}
+
+
+def test_a_closed_terminal_ends_the_offer_of_the_other_clients(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A terminal that went away while the question waited: no answer is not a yes, and not a traceback."""
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    (tmp_path / ".cursor").mkdir()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def closed(prompt: str) -> str:
+        raise EOFError(prompt)
+
+    monkeypatch.setattr("builtins.input", closed)
+    install.offer_clients("pg", install.server_entry(), besides="gigacode")
+    assert capsys.readouterr().out == ""  # neither the hint nor a traceback: the terminal is gone
+    assert not (tmp_path / ".cursor" / "mcp.json").exists()

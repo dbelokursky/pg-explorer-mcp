@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 import install
-from pg_explorer_mcp import clients, exports, passwords
-from tests.helpers import Memory
-from tests.install_helpers import both_stands_in_dbeaver, isolated, stands_home
+from pg_explorer_mcp import clients, exports, passwords, user_files
+from pg_explorer_mcp.stands import registry_files
+from tests.helpers import ROOT, Memory
+from tests.install_helpers import HOLDER, both_stands_in_dbeaver, isolated, stands_home
 
 
 def test_export_previews_then_writes(
@@ -88,6 +91,68 @@ def test_export_pgpass_needs_a_password_store(
     assert install.main(argv) == 1
     assert "no password store the server can use" in capsys.readouterr().out
     assert not (tmp_path / "pgpass").exists()
+
+
+def test_export_pgpass_starts_the_password_file_when_there_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No ~/.pgpass yet: the exported logins start one, and there is no old file to speak of."""
+    stands_home(monkeypatch, tmp_path, unreachable_env)
+    passfile = tmp_path / "pgpass"
+    own_password_store.text = passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
+    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"1 passwords are in {passfile}, in clear, for psql and pgAdmin" in out
+    assert "the old file is kept as" not in out
+    assert (
+        passfile.read_text(encoding="utf-8")
+        == passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
+    )
+
+
+def test_export_pgpass_leaves_a_password_file_it_cannot_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Counted as empty, every other password of the user would be gone from the new file."""
+    stands_home(monkeypatch, tmp_path, unreachable_env)
+    passfile = tmp_path / "pgpass"
+    passfile.write_bytes(b"\xff\xfe\x00i\x00l\x00l\x00")  # UTF-16, as PowerShell's > writes it
+    own_password_store.text = passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
+    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
+    assert install.main(argv) == 1
+    assert f"cannot read {passfile}" in capsys.readouterr().out
+    assert passfile.read_bytes() == b"\xff\xfe\x00i\x00l\x00l\x00"
+
+
+def test_export_pgpass_says_so_when_the_password_file_cannot_be_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stands_home(monkeypatch, tmp_path, unreachable_env)
+    passfile = tmp_path / "pgpass"
+    passfile.write_text("# mine\n", encoding="utf-8")
+    own_password_store.text = passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
+
+    def refuse(*_args: object, **_kwargs: object) -> Path:
+        raise PermissionError("another process holds the file")
+
+    monkeypatch.setattr(install, "place", refuse)
+    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
+    assert install.main(argv) == 1
+    assert f"cannot replace {passfile}" in capsys.readouterr().out
+    assert passfile.read_text(encoding="utf-8") == "# mine\n"
 
 
 def test_export_says_why_it_cannot(
@@ -196,3 +261,79 @@ def test_both_extensions_of_one_editor_get_their_connections(
     assert settings["editor.fontSize"] == 13
     assert len(settings["pgsql.connections"]) == len(settings["sqltools.connections"]) == 2
     assert len(list(user.glob("settings.json.bak-*"))) == 2
+
+
+def offered_to_pgadmin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]) -> None:
+    """Stands at home, pgAdmin installed, nothing else: the offer names pgAdmin alone and the answer is yes."""
+    stands_home(monkeypatch, tmp_path, unreachable_env)
+    (tmp_path / ".pgadmin").mkdir()
+    monkeypatch.setattr(shutil, "which", lambda name: None)  # noqa: ARG005  (no psql on this machine)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), "y")[1])
+
+
+def test_an_export_the_tool_refuses_after_the_yes_is_said_and_nothing_is_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The export is prepared again under the lock; what is refused then is said, and the command does not crash."""
+    offered_to_pgadmin(monkeypatch, tmp_path, unreachable_env)
+    prepare = exports.prepare
+    prepared: list[exports.Export] = []
+
+    def refusing_the_second(*args: object, **options: object) -> exports.Export:
+        if prepared:
+            raise exports.ExportRefusedError("pgAdmin's folder was locked a moment ago")
+        prepared.append(prepare(*args, **options))  # type: ignore[arg-type]
+        return prepared[-1]
+
+    monkeypatch.setattr(exports, "prepare", refusing_the_second)
+    install.offer_export()
+    out = capsys.readouterr().out
+    assert "Add the stand connections there (2)? [y/N]" in out
+    assert "pgAdmin's folder was locked a moment ago" in out
+    assert not (tmp_path / "pgadmin-servers.json").exists()
+
+
+def test_an_export_with_nothing_left_to_write_after_the_yes_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Prepared again under the lock, pgAdmin has every connection already: the preview says so, and that is all."""
+    offered_to_pgadmin(monkeypatch, tmp_path, unreachable_env)
+    prepare = exports.prepare
+    prepared: list[exports.Export] = []
+
+    def emptied_the_second(*args: object, **options: object) -> exports.Export:
+        export = prepare(*args, **options)  # type: ignore[arg-type]
+        prepared.append(export)
+        return export if len(prepared) == 1 else dataclasses.replace(export, files=[])
+
+    monkeypatch.setattr(exports, "prepare", emptied_the_second)
+    install.offer_export()
+    out = capsys.readouterr().out
+    assert "pgAdmin 4: 2 connections (dev7, ift2) go into:" in out  # the preview of the connections
+    assert "pgAdmin 4 has all of these connections already; nothing to write" in out
+    assert not (tmp_path / "pgadmin-servers.json").exists()
+
+
+def test_a_yes_to_the_offer_writes_nothing_while_another_command_holds_the_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The writing goes under the lock like every other (ADR 0011): without it, nothing, and the lock says why."""
+    offered_to_pgadmin(monkeypatch, tmp_path, unreachable_env)
+    monkeypatch.setattr(user_files, "LOCK_TIMEOUT_S", 0.3)
+    folder = registry_files(install.shell_env())[0].parent
+    before = subprocess.Popen(  # another command, still writing
+        [sys.executable, "-I", "-c", HOLDER, str(ROOT / "src"), str(folder)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert before.stdout is not None
+        assert before.stdout.readline().strip() == "held"
+        install.offer_export()
+        assert "another command of pg-explorer-mcp is writing these files" in capsys.readouterr().out
+        assert not (tmp_path / "pgadmin-servers.json").exists()
+    finally:
+        before.kill()
+        before.wait(timeout=10)

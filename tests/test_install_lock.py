@@ -231,3 +231,35 @@ def test_a_lock_another_command_holds_fails_the_command_too(
     finally:
         before.kill()
         before.wait(timeout=10)
+
+
+def test_an_import_that_cannot_get_the_lock_writes_nothing_and_answers_1(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The registry and the passwords are written under the lock (ADR 0011): without it, nothing, and the
+    command says so."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    monkeypatch.setattr(user_files, "LOCK_TIMEOUT_S", 0.3)
+    folder = registry_files(install.shell_env())[0].parent
+    before = subprocess.Popen(  # another command, still writing
+        [sys.executable, "-I", "-c", HOLDER, str(ROOT / "src"), str(folder)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert before.stdout is not None
+        assert before.stdout.readline().strip() == "held"
+        argv = ["import", "dbeaver", "--workspace", str(dbeaver_folder(tmp_path)), "--write", "--lang", "en"]
+        assert install.main(argv) == 1
+        assert "another command of pg-explorer-mcp is writing these files" in capsys.readouterr().out
+        assert not (tmp_path / "stands.conf").exists()
+        assert own_password_store.text == ""
+    finally:
+        before.kill()
+        before.wait(timeout=10)

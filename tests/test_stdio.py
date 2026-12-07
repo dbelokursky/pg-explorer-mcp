@@ -2,9 +2,27 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 
-from tests.helpers import MODERN_META, rpc, run_stdio_session
+import pytest
+
+from pg_explorer_mcp import __main__ as entry
+from tests.helpers import MODERN_META, ROOT, RUN_PY, rpc, run_stdio_session
+
+
+def test_run_py_puts_its_own_src_first_and_serves_through_the_package_s_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every client starts a checkout as `python -I run.py`, which keeps the current directory out of sys.path: the file
+    itself puts src/ in front, and exits with the main of the package. The coverage of the tree counts it from here."""
+    monkeypatch.setattr(sys, "path", list(sys.path))  # the insert lands in a copy of the path
+    spec = importlib.util.spec_from_file_location("run", RUN_PY)
+    assert spec is not None
+    assert spec.loader is not None
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    assert sys.path[0] == str(ROOT / "src")
+    assert run.main is entry.main
 
 
 def test_legacy_session_without_a_reachable_database(unreachable_env: dict[str, str]) -> None:

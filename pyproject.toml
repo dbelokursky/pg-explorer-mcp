@@ -130,7 +130,8 @@ xfail_strict = true
 
 [tool.coverage.run]
 branch = true
-source = ["pg_explorer_mcp"]
+# install.py and run.py are what a user runs first; they are in the tree's root, not in the package.
+source = ["pg_explorer_mcp", "install", "run"]
 omit = ["*/_vendor/*"]
 
 [tool.coverage.report]

@@ -287,6 +287,103 @@ class TestPassword:
             before.kill()
             before.wait(timeout=10)
 
+    def test_without_a_store_on_linux_the_tool_to_install_is_named(
+        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """There the desktop keyring is and its tool may not be; on macOS and Windows there is nothing to install."""
+        monkeypatch.setattr(sys, "platform", "linux")
+        passwords.use(None)
+        self.typed(monkeypatch, "s3cret", "s3cret")
+        assert install.main(["password"]) == 1
+        out = capsys.readouterr().out
+        assert "no password store the server can use" in out
+        assert "install the secret-tool utility" in out
+        assert own_password_store.text == ""
+
+    @staticmethod
+    def refusing(monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(_store: passwords.Passwords, _found: dict[passwords.Login, str]) -> None:
+            raise passwords.PasswordStoreError("the keyring is sealed")
+
+        monkeypatch.setattr(passwords.Passwords, "put", refuse)
+
+    def test_a_store_that_refuses_is_reported_and_nothing_is_called_saved(
+        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.refusing(monkeypatch)
+        self.typed(monkeypatch, "s3cret", "s3cret")
+        assert install.main(["password"]) == 1
+        out = capsys.readouterr().out
+        assert "the keyring is sealed" in out
+        assert "is in the password store" not in out
+        assert own_password_store.text == ""
+
+    def test_move_leaves_the_password_file_when_the_store_refuses(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        own_password_store: Memory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        passfile = tmp_path / "pgpass"
+        before = "db.example:5432:orders:billing:m0ved-secret\n"
+        passfile.write_text(before, encoding="utf-8")
+        if sys.platform != "win32":
+            passfile.chmod(0o600)  # as libpq, the reader ignores a file others can read
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
+        self.refusing(monkeypatch)
+        assert install.main(["password", "--move"]) == 1
+        assert "the keyring is sealed" in capsys.readouterr().out
+        assert passfile.read_text(encoding="utf-8") == before  # the line stays: the store has nothing
+        assert own_password_store.text == ""
+
+    def test_move_keeps_a_file_whose_line_with_stars_serves_the_login(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        own_password_store: Memory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A line with * may be the password of other logins too: the store wins from now on, and the line stays."""
+        passfile = tmp_path / "pgpass"
+        before = "*:*:*:billing:star\n"
+        passfile.write_text(before, encoding="utf-8")
+        if sys.platform != "win32":
+            passfile.chmod(0o600)
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
+        assert install.main(["password", "--move"]) == 0
+        assert own_password_store.text == "db.example:5432:orders:billing:star\n"
+        out = capsys.readouterr().out
+        assert "moved into the password store" not in out
+        assert passfile.read_text(encoding="utf-8") == before
+        assert list(tmp_path.glob("pgpass.bak-*")) == []
+
+    def test_move_says_so_when_the_password_file_cannot_be_read_after_the_saving(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        own_password_store: Memory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The file is read once for the password and once more to drop the line: changed in between, it is
+        left as it is."""
+        passfile = tmp_path / "pgpass"
+        passfile.write_text("db.example:5432:orders:billing:m0ved-secret\n", encoding="utf-8")
+        if sys.platform != "win32":
+            passfile.chmod(0o600)
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
+        saved = install._saved
+
+        def saving_then_changed(store: passwords.Passwords, found: dict[passwords.Login, str], named: str) -> int:
+            code = saved(store, found, named)
+            passfile.write_bytes(b"\xff\xfe\x00")  # rewritten by something else, in another encoding
+            return code
+
+        monkeypatch.setattr(install, "_saved", saving_then_changed)
+        assert install.main(["password", "--move"]) == 1
+        assert f"cannot read {passfile}" in capsys.readouterr().out
+        assert own_password_store.text == "db.example:5432:orders:billing:m0ved-secret\n"  # in the store all the same
+
 
 def test_the_switch_of_the_store_is_copied_into_the_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PG_EXPLORER_MCP_PASSWORD_STORE", "off")

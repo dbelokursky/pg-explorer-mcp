@@ -23,7 +23,7 @@ uvx pre-commit install
 | Команда | Что делает |
 |---|---|
 | `uv run pytest` | тесты; интеграционные без базы пропускаются |
-| `uv run pytest --cov` | тесты с покрытием по веткам; порог 95% задан в `pyproject.toml` |
+| `uv run pytest --cov` | тесты с покрытием по веткам пакета, `install.py` и `run.py`; порог 95% задан в `pyproject.toml` и берётся только с интеграционными тестами — с Docker или `PG_EXPLORER_MCP_IT=1`, как в CI; без базы выходит около 94,9% |
 | `uv run ruff check --fix` | линтер с автоисправлениями |
 | `uv run ruff format` | форматирование |
 | `uv run mypy` | проверка типов в режиме strict |
