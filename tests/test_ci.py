@@ -69,3 +69,11 @@ def test_the_mypy_cache_is_restored_before_mypy_runs() -> None:
     cache = before_mypy.rpartition("uses: actions/cache@")[2]
     assert "path: .mypy_cache" in cache
     assert "hashFiles('uv.lock', 'pyproject.toml'" in cache
+
+
+def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
+    """The wheel was built nowhere in CI while run.py promised two ways to start an installed copy."""
+    package = job("package")
+    for part in ("uv lock --check", "uv build", "dist/*.whl", "package_smoke.py"):
+        assert part in package, part
+    assert 'python: ["3.9", "3.14"]' in package  # the oldest and the newest Python the package is for
