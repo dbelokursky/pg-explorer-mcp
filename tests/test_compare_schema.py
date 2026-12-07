@@ -31,14 +31,8 @@ from pg_explorer_mcp.stands import (
 )
 from pg_explorer_mcp.tools import Tool, ToolError
 
-# The registry, the pool and the tools of many stands are those of test_stands.py; here: compare_schema alone.
-from tests import test_stands as stands_tests
-from tests.helpers import ROOT
-
-by_name = stands_tests.by_name
-pool = stands_tests.pool
-registry = stands_tests.registry
-tools = stands_tests.tools
+# The registry, the pool and the tools of many stands are the fixtures of conftest.py; here: compare_schema alone.
+from tests.helpers import ROOT, by_name
 
 
 class TestCompareSchema:

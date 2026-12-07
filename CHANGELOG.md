@@ -125,6 +125,14 @@
   `_vendor`, в конце `check_vendor.py`; `--dry-run` только скачивает и сверяет. Версия без чистого Python-wheel
   отказывается, файл с чужим хешем не распаковывается, пакет, покинувший манифест, удаляется.
 
+- Внутри: тесты стоят по командам и швам, а не двумя файлами по полторы тысячи строк. Общие фикстуры реестра,
+  пула и инструментов (`registry`, `pool`, `tools`, `settings_path`) — в `conftest.py`, помощники — в
+  `tests/helpers.py` (секции реестра, `by_name`) и `tests/install_helpers.py` (запись entry, изолированный
+  дом, DBeaver, держатель и проба блокировки). `test_stands.py` (1968 → 555) сложился в `test_stands_pool.py`
+  (пул, инструменты без базы, вход сервера), `test_stands_waiting.py` (поздние и молчащие стенды) и
+  `test_compare_schema.py`; `test_install.py` (1422 → 331) — в `test_install_import`, `test_install_export`,
+  `test_install_password`, `test_install_lock`.
+
 ## 0.13.0 — 2026-11-26
 
 - `compare_schema` замечает различия в поведении схемы, а не только в её составе. Представление с другим
