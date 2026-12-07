@@ -391,7 +391,7 @@ id | status | created_at
 
 ```text
 В shop.orders нет колонки 'total'. Колонки: id, customer_id, status, created_at.
-Команда DELETE запрещена. Разрешены только команды на чтение: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN и SHOW.
+Команда DELETE запрещена: этот сервер только читает, поэтому скажите пользователю, что изменить данные здесь нельзя. Разрешены команды на чтение: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN и SHOW.
 Среди доступных для чтения нет таблицы или представления 'salaries' в схеме 'hr'. Вызовите list_tables, чтобы увидеть, что есть.
 ```
 
@@ -916,7 +916,7 @@ python3 install.py
 
 ```json
 {"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` — `ok`, `refused` (отказ проверки SQL), `error` (неверные аргументы или ошибка PostgreSQL),

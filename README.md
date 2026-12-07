@@ -390,7 +390,7 @@ An error is a hint as well: the model sees what to fix and tries again.
 
 ```text
 No column 'total' in shop.orders. Columns: id, customer_id, status, created_at.
-DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.
+DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.
 No readable table or view named 'salaries' in schema 'hr'. Call list_tables to see what exists.
 ```
 
@@ -921,7 +921,7 @@ Every tool call adds one JSON line. These two are real, from the demo database:
 
 ```json
 {"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` is `ok`, `refused` (by the SQL check), `error` (bad arguments or a PostgreSQL error),
