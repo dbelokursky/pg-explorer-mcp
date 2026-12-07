@@ -497,7 +497,10 @@ def _weight(value: Any) -> int:
 def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
     """A connection to one host, or DatabaseUnavailableError with what went wrong there."""
     socket_dir = endpoint.host if endpoint.host.startswith("/") else None
-    attempts = _ssl_attempts(settings)
+    try:
+        attempts = _ssl_attempts(settings)
+    except OSError as exc:  # PGSSLROOTCERT names no file, or no certificate: nothing reached the host yet
+        raise DatabaseUnavailableError(t("db.tls", where=endpoint.address, detail=exc), host_down=True) from exc
     for number, ssl_context in enumerate(attempts, start=1):
         try:
             conn = pg8000.native.Connection(
@@ -620,6 +623,11 @@ def socket_timeout(settings: Settings) -> int:
 def _host_down(exc: Exception) -> bool:
     """Whether the host did not answer at all, so that no login on it can succeed right now."""
     cause = exc.__cause__ if exc.__cause__ is not None else exc
+    # A timeout is a silent host whatever pg8000 wrapped it in: from the second read on, the driver reports it
+    # as "network error" (InterfaceError) with the socket.timeout underneath, which _dropped would take for a host
+    # that answered (ADR 0006: one timeout per call, not one per login).
+    if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(exc.__cause__, (socket.timeout, TimeoutError)):
+        return True
     if isinstance(cause, ssl.SSLError) or _dropped(exc):
         return False  # the host accepted the connection: it answered
     return isinstance(cause, OSError)
@@ -643,8 +651,8 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     """Hosts paired with their ports the way libpq pairs PGHOST and PGPORT.
 
     Both are comma-separated lists; a single port goes with every host, otherwise there is one per
-    host. An empty host means localhost. ValueError explains a port that is not a number, or a count
-    of ports that matches no host.
+    host. An empty host means localhost. ValueError explains a port that is not a number or not a
+    port (1 to 65535), or a count of ports that matches no host.
     """
     names = [name.strip() or "localhost" for name in hosts.split(",")]
     numbers = [number.strip() for number in ports.split(",")]
@@ -653,9 +661,12 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     if len(numbers) != len(names):
         raise ValueError(t("db.ports_mismatch", value=ports, ports=len(numbers), hosts=len(names)))
     try:
-        return [(name, int(number)) for name, number in zip(names, numbers)]
+        ports_of_hosts = [int(number) for number in numbers]
     except ValueError:
         raise ValueError(t("db.not_a_number", name="PGPORT", value=ports)) from None
+    if any(not 1 <= port <= 65535 for port in ports_of_hosts):  # later pg8000 fails on it, and the hint blames PGHOST
+        raise ValueError(t("db.port_range", name="PGPORT", value=ports))
+    return list(zip(names, ports_of_hosts))
 
 
 def join_hosts(pairs: Sequence[tuple[str, Any]]) -> tuple[str, str]:

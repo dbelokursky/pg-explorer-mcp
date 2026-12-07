@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextvars
 import io
 import json
+import socket
 import threading
 import time
 from dataclasses import replace
@@ -13,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pg8000.exceptions
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
@@ -326,6 +328,29 @@ class TestOfflineTools:
             "  Connecting to db:5432 timed out.",
             "dev1 / orders",
             "  Connecting to db:5432 timed out.",
+        ]
+
+    def test_a_timeout_the_driver_wrapped_as_a_network_error_is_not_paid_per_login(
+        self, monkeypatch: pytest.MonkeyPatch, pool: Pool, tools: dict[str, Tool]
+    ) -> None:
+        """From its second read on, pg8000 reports a timeout as InterfaceError("network error") with the
+        socket.timeout underneath. It was taken for a host that answered, so the next login on the silent host
+        was tried: a timeout per login, against ADR 0006."""
+        logins: list[str] = []
+
+        def silence(**kwargs: object) -> None:
+            logins.append(str(kwargs["user"]))
+            error = pg8000.exceptions.InterfaceError("network error")
+            error.__cause__ = socket.timeout("timed out")
+            raise error
+
+        monkeypatch.setattr("pg8000.native.Connection", silence)
+        lines = tools["list_tables"].call({"stand": "dev1", "database": "orders"}).splitlines()
+        assert logins == ["billing"]  # shipping was not tried: the host did not answer
+        where = f"127.0.0.1:{pool.registry.targets[0].options['port']}"
+        assert lines == [
+            "dev1 / orders",
+            f"  Connecting to {where} timed out. The host may be behind a firewall or a VPN.",
         ]
 
     def test_list_schemas_shows_the_databases_of_a_stand(self, tools: dict[str, Tool]) -> None:
