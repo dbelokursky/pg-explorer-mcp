@@ -41,13 +41,77 @@ def test_keeps_other_settings_and_servers_and_backs_up_the_old_file(settings_pat
     assert len(list(settings_path.parent.glob("settings.json.bak-*"))) == 1
 
 
-def test_refuses_to_rewrite_settings_it_cannot_parse(settings_path: Path) -> None:
+def test_refuses_to_rewrite_settings_it_cannot_parse(settings_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     settings_path.parent.mkdir()
     original = '{\n  // comments are allowed by the agent, not by json\n  "theme": "dark"\n}\n'
     settings_path.write_text(original, encoding="utf-8")
-    with pytest.raises(SystemExit, match='"pg"'):
-        install.register(str(settings_path), ENTRY)
+    assert install.register(str(settings_path), ENTRY) is False
+    out = capsys.readouterr().out
+    assert f"{settings_path} is not plain JSON" in out
+    assert json.loads(out.partition("\n")[2]) == {"mcpServers": {"pg": ENTRY}}  # the text to add by hand
     assert settings_path.read_text(encoding="utf-8") == original
+    assert [child.name for child in settings_path.parent.iterdir()] == ["settings.json"]  # no dated copy
+
+
+def test_a_settings_file_in_utf16_is_left_alone_with_the_text_to_add_not_a_traceback(
+    settings_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """What PowerShell's > writes. Both roads died on it: register with a UnicodeDecodeError traceback."""
+    utf16 = '{\n  "mcpServers": {}\n}\n'.encode("utf-16")
+    settings_path.parent.mkdir()
+    settings_path.write_bytes(utf16)
+    assert install.register(str(settings_path), ENTRY) is False
+    out = capsys.readouterr().out
+    assert f"{settings_path} is not plain JSON" in out
+    assert json.loads(out.partition("\n")[2]) == {"mcpServers": {"pg": ENTRY}}
+    assert settings_path.read_bytes() == utf16
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    for client, where in (("gigacode", ".gigacode"), ("qwen", ".qwen"), ("cursor", ".cursor")):
+        path = tmp_path / where / ("mcp.json" if client == "cursor" else "settings.json")
+        path.parent.mkdir(parents=True, exist_ok=True)  # the fixture's .gigacode is there already
+        path.write_bytes(utf16)
+        assert install.install_into(client, "pg", install.server_entry()) is False
+        out = capsys.readouterr().out
+        assert f"{path} is not plain JSON" in out
+        assert json.loads(out.partition("\n")[2])["mcpServers"]["pg"]["args"] == ["-I", install.RUN_PY]
+        assert path.read_bytes() == utf16
+        assert [child.name for child in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ENTRY,
+        {**ENTRY, "env": {"PGHOST": "db.example"}},
+        {**ENTRY, "env": {"PGHOST": "db.example"}, "timeout": 30000},  # what server_entry() gives
+    ],
+    ids=["without env", "with env", "with env and timeout"],
+)
+def test_the_file_holds_the_entry_exactly_as_it_is(settings_path: Path, entry: dict[str, object]) -> None:
+    assert install.register(str(settings_path), entry) is True
+    assert read(settings_path) == {"mcpServers": {"pg": entry}}
+
+
+def test_the_other_clients_are_registered_past_one_whose_settings_are_broken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A broken ~/.qwen/settings.json ended the whole run with SystemExit before Cursor was registered."""
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    (tmp_path / ".qwen").mkdir()
+    (tmp_path / ".qwen" / "settings.json").write_text("{ /* commented */ }", encoding="utf-8")
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), "y")[1])
+    install.offer_clients("pg", install.server_entry(), besides="gigacode")
+    out = capsys.readouterr().out
+    assert f"{tmp_path / '.qwen' / 'settings.json'} is not plain JSON" in out
+    assert (tmp_path / ".qwen" / "settings.json").read_text(encoding="utf-8") == "{ /* commented */ }"
+    assert set(json.loads((tmp_path / ".cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]) == {"pg"}
 
 
 def test_entry_runs_this_interpreter_isolated_and_never_copies_the_password(monkeypatch: pytest.MonkeyPatch) -> None:

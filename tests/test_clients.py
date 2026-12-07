@@ -99,6 +99,17 @@ class TestEntry:
         assert "timeout" not in clients.server(CLIENTS["cline"], ENTRY)  # Cline counts seconds
         assert "timeout" not in clients.server(CLIENTS["cursor"], ENTRY)
 
+    def test_an_entry_without_env_stays_without_one(self) -> None:
+        """Nothing to pass on: the file holds exactly the entry, and a Continue block has no env section."""
+        bare = {"command": "/usr/bin/python3", "args": ["-I", "run.py"]}
+        assert clients.server(CLIENTS["gigacode"], bare) == bare
+        assert clients.server(CLIENTS["vscode"], bare) == {"type": "stdio", **bare}
+        assert "env" not in clients.snippet(CLIENTS["continue"], "pg", bare)
+
+    def test_gigacode_and_qwen_read_the_same_entry(self) -> None:
+        """Two files, one format: install.register writes both through CLIENTS["gigacode"]."""
+        assert clients.server(CLIENTS["qwen"], ENTRY) == clients.server(CLIENTS["gigacode"], ENTRY) == ENTRY
+
     def test_vscode_wants_a_type_and_cline_and_roo_an_enabled_flag(self) -> None:
         assert list(clients.server(CLIENTS["vscode"], ENTRY))[:2] == ["type", "command"]
         assert clients.server(CLIENTS["vscode"], ENTRY)["type"] == "stdio"
@@ -168,6 +179,20 @@ class TestWrite:
         assert json.loads(str(caught.value))["servers"]["pg"]["type"] == "stdio"
         assert path.read_text(encoding="utf-8") == text
         assert list(tmp_path.glob("*.bak-*")) == []
+
+    def test_a_file_that_cannot_be_read_is_left_alone_the_same_way(self, tmp_path: Path) -> None:
+        """UTF-16, what PowerShell's > writes, was a UnicodeDecodeError traceback; a folder, an OSError one."""
+        path = tmp_path / "settings.json"
+        utf16 = '{\n  "mcpServers": {}\n}\n'.encode("utf-16")
+        path.write_bytes(utf16)
+        with pytest.raises(ClientConfigError) as caught:
+            clients.write(CLIENTS["gigacode"], path, "pg", ENTRY)
+        assert json.loads(str(caught.value)) == {"mcpServers": {"pg": ENTRY}}
+        assert path.read_bytes() == utf16
+        with pytest.raises(ClientConfigError) as caught:
+            clients.write(CLIENTS["gigacode"], tmp_path, "pg", ENTRY)  # a folder where the file should be
+        assert json.loads(str(caught.value))["mcpServers"]["pg"]["command"] == ENTRY["command"]
+        assert list(tmp_path.iterdir()) == [path]
 
     def test_a_continue_block_replaces_the_old_one(self, home: Path) -> None:
         client = CLIENTS["continue"]

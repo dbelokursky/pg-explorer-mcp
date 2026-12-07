@@ -106,9 +106,9 @@ def test_registering_with_a_client_holds_the_lock_while_its_settings_are_written
     register = install.register
     held: list[bool] = []
 
-    def registering(path: str | Path, entry: dict[str, object], name: str = install.SERVER_NAME) -> None:
+    def registering(path: str | Path, entry: dict[str, object], name: str = install.SERVER_NAME) -> bool:
         held.append(lock_is_held_by_the_command())
-        register(path, entry, name)
+        return bool(register(path, entry, name))
 
     monkeypatch.setattr(install, "register", registering)
     assert install.install_into("gigacode", "pg", ENTRY) is True
