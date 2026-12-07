@@ -18,7 +18,7 @@ from typing import Any, Callable, Union
 
 from . import __version__, diagram, health, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
-from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows
+from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows, quote_ident
 from .glossary import Glossary
 from .i18n import current, number, plural, t
 from .queries import SavedQueries
@@ -857,8 +857,8 @@ def sample_rows(db: Database, table: Any, schema: Any, columns: Any, limit: Any)
     chosen = _choose_columns(available, columns, f"{schema_name}.{relation}")
     count = _whole_number(limit, "limit", SAMPLE_ROWS_DEFAULT, 1, SAMPLE_ROWS_LIMIT)
     # Every name comes from the catalog and is quoted, so this string cannot smuggle SQL in.
-    columns_sql = ", ".join(map(_quote_ident, chosen))
-    sql = f"SELECT {columns_sql} FROM {_quote_ident(schema_name)}.{_quote_ident(relation)}"  # noqa: S608
+    columns_sql = ", ".join(map(quote_ident, chosen))
+    sql = f"SELECT {columns_sql} FROM {quote_ident(schema_name)}.{quote_ident(relation)}"  # noqa: S608
     found = db.read_rows(sql, count)
     return [f"{schema_name}.{relation}:", *_shown(found)]
 
@@ -1224,10 +1224,6 @@ def _flag(value: Any, name: str) -> bool:
     if isinstance(value, str) and value.strip().lower() in ("true", "false", "yes", "no", "1", "0"):
         return value.strip().lower() in ("true", "yes", "1")
     raise ToolError(t("error.flag", name=name))
-
-
-def _quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _shown(found: Rows) -> list[str]:

@@ -556,7 +556,7 @@ def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.nati
         conn.run("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         conn.run(f"SET statement_timeout = {int(settings.statement_timeout_ms)}")
         if settings.search_path:
-            conn.run(f"SET search_path = {_quote_ident(settings.search_path)}, public")
+            conn.run(f"SET search_path = {quote_ident(settings.search_path)}, public")
     except (pg8000.exceptions.Error, OSError) as exc:
         # The first read of an answer is outside pg8000's own try (core._read): a socket that times out or
         # drops there raises its OSError itself. The session is gone either way, and closing it may fail too.
@@ -598,11 +598,12 @@ def transaction_start(settings: Settings | None) -> str:
     if settings is not None or due is not None:
         statements.append(f"SET LOCAL statement_timeout = {timeout}")
     if settings is not None and settings.search_path:
-        statements.append(f"SET LOCAL search_path = {_quote_ident(settings.search_path)}, public")
+        statements.append(f"SET LOCAL search_path = {quote_ident(settings.search_path)}, public")
     return "; ".join(statements)
 
 
-def _quote_ident(name: str) -> str:
+def quote_ident(name: str) -> str:
+    """An SQL name in double quotes, the quotes inside doubled: how every module of the server quotes an identifier."""
     return '"' + name.replace('"', '""') + '"'
 
 
