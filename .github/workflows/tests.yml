@@ -38,14 +38,25 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       # The hygiene hooks the pre-commit config promises (whitespace, YAML, JSON, merge conflicts):
-      # CI runs them too, so a contributor without the hooks installed cannot drift past them.
+      # CI runs them too, so a contributor without the hooks installed cannot drift past them. The
+      # config's ruff and mypy hooks are skipped (SKIP is pre-commit's own switch): the three steps
+      # below run the same commands once, ruff with GitHub's annotations and mypy with a cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - run: uvx pre-commit run --all-files
+        env:
+          SKIP: ruff-check,ruff-format,mypy
       - run: uv run ruff check --output-format=github
       - run: uv run ruff format --check
+      # mypy takes some 15 seconds cold. Its cache is keyed on what mypy reads, the lock (the types
+      # of the dependencies) and the config, and mypy itself validates what a stale key restores.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', '.python-version') }}
+          restore-keys: mypy-${{ runner.os }}-
       - run: uv run mypy
       - run: uv run python scripts/check_vendor.py
       - run: uvx zizmor@1.32.0 .  # the workflows themselves: injections, tokens, unpinned actions

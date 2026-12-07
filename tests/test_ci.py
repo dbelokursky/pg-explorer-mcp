@@ -29,3 +29,43 @@ def test_every_checkout_of_a_scheduled_workflow_takes_develop(name: str) -> None
     checkouts = CHECKOUT.findall(text(name))
     assert checkouts, f"{name} checks out nothing"
     assert [block for block in checkouts if DEVELOP_ON_SCHEDULE not in block] == []
+
+
+def job(name: str, workflow: str = "tests.yml") -> str:
+    """The text of one job, up to the next job of the workflow."""
+    return text(workflow).split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+
+
+def local_hooks() -> dict[str, str]:
+    """The hooks of the config's local repository by id: what each one runs."""
+    config = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8").split("  - repo: local\n", 1)[1]
+    hooks = {}
+    for hook_id, block in re.findall(r"      - id: (\S+)\n((?:        \S[^\n]*\n)+)", config):
+        entry = re.search(r"^        entry: (.+)$", block, re.MULTILINE)
+        assert entry is not None, hook_id
+        hooks[hook_id] = entry.group(1)
+    assert hooks, "no local hook found: the config changed shape"
+    return hooks
+
+
+def test_the_lint_job_runs_each_local_hook_once_and_never_nowhere() -> None:
+    """ruff and mypy ran twice in the lint job, inside pre-commit and again as steps; mypy is 15 seconds cold.
+
+    Now pre-commit skips exactly the local hooks and the steps run their commands. A hook added to the
+    config without a step would be skipped nowhere; one skipped without a step would run nowhere.
+    """
+    lint = job("lint")
+    skipped = re.search(r"SKIP: ([\w,-]+)", lint)
+    assert skipped is not None, "pre-commit runs with no SKIP: the local hooks run twice again"
+    assert sorted(skipped.group(1).split(",")) == sorted(local_hooks())
+    steps = re.findall(r"- run: (.+)", lint)
+    for hook_id, entry in local_hooks().items():
+        assert any(step.startswith(entry) for step in steps), f"{hook_id} is skipped and has no step"
+
+
+def test_the_mypy_cache_is_restored_before_mypy_runs() -> None:
+    """A cache saved after the step is of no use to it, and one keyed on nothing in particular restores garbage."""
+    before_mypy = job("lint").split("- run: uv run mypy", 1)[0]
+    cache = before_mypy.rpartition("uses: actions/cache@")[2]
+    assert "path: .mypy_cache" in cache
+    assert "hashFiles('uv.lock', 'pyproject.toml'" in cache
