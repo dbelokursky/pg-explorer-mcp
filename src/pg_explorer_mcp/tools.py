@@ -715,16 +715,16 @@ def status_frame(
     """The frame of both statuses: the head, what is asked about (lead), the passwords (about), the tail, the warnings.
 
     Each complaint becomes a warning line; the glossary's and the saved queries' own warnings join them there.
+    Their files are re-read before the tail counts them, so the count and the warnings speak of one state of
+    the files: status used to count the entries read at start-up and warn about a line of the file as it was now.
     """
+    complained = (*complained, *glossary_and_queries_warnings(glossary, saved))
     return [
         *status_head(install_dir, name=name),
         *lead,
         *about,
         *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
-        *(
-            t("status.warning", warning=warning)
-            for warning in (*complained, *glossary_and_queries_warnings(glossary, saved))
-        ),
+        *(t("status.warning", warning=warning) for warning in complained),
     ]
 
 

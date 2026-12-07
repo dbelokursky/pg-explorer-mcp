@@ -25,6 +25,7 @@ from pg_explorer_mcp.db import (
     QueryFailedError,
     time_budget,
 )
+from pg_explorer_mcp.glossary import Glossary
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.querylog import QueryLog
 from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS, STAND_PROFILES, build_stand_tools
@@ -239,6 +240,20 @@ class TestOfflineTools:
         assert "left out" not in tools["status"].call({})
         write(file, "[one]\nquery = SELECT 1\n[oops]\nquery = DELETE FROM orders\n")
         assert "warning: Query oops was left out:" in tools["status"].call({})
+
+    def test_the_stand_status_counts_the_entries_it_warns_about(self, pool: Pool, tmp_path: Path) -> None:
+        """The same frame as the single database's status: the glossary is re-read before it is counted."""
+        path = write(tmp_path / "glossary.conf", "[term orders]\nen = Orders of the shop\n")
+        found = Glossary.from_env({"PG_EXPLORER_MCP_GLOSSARY_FILE": str(path)})
+        status = by_name(build_stand_tools(pool, str(ROOT), glossary=found))["status"]
+        assert f"glossary: 1 entry from {path}" in status.call({}).splitlines()
+        write(path, "[term orders]\nen = Orders of the shop\n[term parcels]\nen = Parcels\njust words\n")
+        lines = status.call({}).splitlines()
+        assert f"glossary: 2 entries from {path}" in lines
+        assert "warning: line 5 is neither [section] nor key=value" in lines
+        assert lines.index("warning: line 5 is neither [section] nor key=value") > lines.index(
+            f"glossary: 2 entries from {path}"
+        )
 
     def test_the_schema_profile_in_full(self) -> None:
         assert STAND_PROFILES["schema"] == (
