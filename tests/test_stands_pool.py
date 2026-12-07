@@ -10,12 +10,13 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
-from pg_explorer_mcp import compare, db, stand_tools
+from pg_explorer_mcp import compare, db, health, stand_tools
 from pg_explorer_mcp.db import (
     Database,
     DatabaseUnavailableError,
@@ -169,6 +170,28 @@ class TestPool:
         assert pool.refresh()
         pool.database(first)  # the section as the registry holds it now: another connection
         assert pool.open_count() == 1
+
+
+class SlowSession:
+    """What db.py asks of a pg8000 connection whose every statement takes a while: a stand slower than its budget."""
+
+    def __init__(self, **_kwargs: object) -> None:
+        self._usock = SimpleNamespace(settimeout=lambda _seconds: None)
+
+    def run(self, _sql: str, **_params: object) -> list[object]:
+        time.sleep(0.08)
+        return []
+
+    def execute_simple(self, _sql: str) -> SimpleNamespace:
+        time.sleep(0.08)
+        return SimpleNamespace(columns=[{"name": "n"}], rows=[])
+
+    def execute_unnamed(self, _sql: str) -> SimpleNamespace:
+        time.sleep(0.08)
+        return SimpleNamespace(columns=[{"name": "n"}], rows=[])
+
+    def close(self) -> None:
+        pass
 
 
 class TestOfflineTools:
@@ -353,6 +376,26 @@ class TestOfflineTools:
         assert [line for line in lines if not line.startswith("  ")] == ["dev1 / archive", "dev1 / orders"]
         assert len(lines) == 4
         assert pool.open_count() == 1  # the refused port was tried once, not once per login
+
+    def test_db_health_keeps_what_the_databases_before_the_budget_read(
+        self, monkeypatch: pytest.MonkeyPatch, pool: Pool, tmp_path: Path
+    ) -> None:
+        """The budget of the stand ran out between two databases: the next one takes no connection (Pool.database
+        raises OverdueError), which escaped the tool — FAILED in the query log, INTERNAL_ERROR for the agent — and
+        the report of the first database was lost with it. ADR 0009: partial evidence is returned."""
+        monkeypatch.setattr("pg8000.native.Connection", SlowSession)
+        monkeypatch.setattr(health, "TIME_BUDGET_S", 0.1)
+        log = tmp_path / "queries.jsonl"
+        tools = by_name(build_stand_tools(pool, str(ROOT), query_log=QueryLog(str(log), pool)))
+        lines = tools["db_health"].call({"stand": "dev1"}).splitlines()
+        budget = "  Query time budget exhausted; this and remaining checks were not completed."
+        assert lines[0] == "dev1 / archive"
+        assert lines[1].startswith("Checks (")
+        assert "context=not_completed" in lines[1]
+        assert "Collection context:" in lines  # the first database's report, as far as its budget went
+        assert lines[-2:] == ["dev1 / orders", budget]  # the next one took no connection
+        assert lines.count(budget) == 2
+        assert json.loads(log.read_text(encoding="utf-8"))["outcome"] == "ok"
 
     def test_an_unknown_database_lists_the_known_ones(self, tools: dict[str, Tool]) -> None:
         with pytest.raises(
