@@ -2,9 +2,10 @@ name: tests
 
 # A pull request gets the checks that catch real mistakes in a few minutes: no macOS (its runners
 # queue for long, and GitHub cancels them when there are none) and three PostgreSQL versions instead
-# of six. A push to develop or main runs the whole set, and so does the night run on develop: a merge
-# that auto-merge made with the workflow's own token starts no push run. Windows stays in both: most
-# users run it, and it has caught code pages and a login refusal that Linux never shows.
+# of six. The whole set runs every night on develop, and on a push to develop or main made by a person:
+# the merges of auto-merge are pushes of github-actions[bot], and a workflow's own token starts no run.
+# Windows stays in both: most users run it, and it has caught code pages and a login refusal that
+# Linux never shows.
 #
 # GitHub takes the schedule, and workflow_dispatch, from the default branch, main: the night run
 # checks out develop itself, and it starts once a release has brought this file to main.
@@ -38,17 +39,59 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       # The hygiene hooks the pre-commit config promises (whitespace, YAML, JSON, merge conflicts):
-      # CI runs them too, so a contributor without the hooks installed cannot drift past them.
+      # CI runs them too, so a contributor without the hooks installed cannot drift past them. The
+      # config's ruff and mypy hooks are skipped (SKIP is pre-commit's own switch): the three steps
+      # below run the same commands once, ruff with GitHub's annotations and mypy with a cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - run: uvx pre-commit run --all-files
+        env:
+          SKIP: ruff-check,ruff-format,mypy
       - run: uv run ruff check --output-format=github
       - run: uv run ruff format --check
+      # mypy takes some 15 seconds cold. Its cache is keyed on what mypy reads, the lock (the types
+      # of the dependencies) and the config, and mypy itself validates what a stale key restores.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', '.python-version') }}
+          restore-keys: mypy-${{ runner.os }}-
       - run: uv run mypy
       - run: uv run python scripts/check_vendor.py
       - run: uvx zizmor@1.32.0 .  # the workflows themselves: injections, tokens, unpinned actions
+
+  package:
+    # What a pip user gets: the wheel built from the tree, installed into an empty environment of its own,
+    # answers the MCP handshake as the pg-explorer-mcp command and as python -m pg_explorer_mcp, the two
+    # ways run.py names for an installed copy. Every other job starts the server from the checkout, and
+    # release.yml from the zip: the wheel, which has to carry the vendored driver and the texts, was built
+    # nowhere. The smoke is scripts/package_smoke.py, not this file: the night run takes the workflow from
+    # main and the code from develop, as with the pgAdmin job.
+    name: package (wheel, Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+          persist-credentials: false  # no push follows
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv lock --check  # the lock every other job syncs from is what pyproject.toml asks for
+      - run: uv build
+      - name: the wheel into an empty environment, outside the checkout
+        run: |
+          uv venv "$RUNNER_TEMP/venv" --python "${{ matrix.python }}"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
+      - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/venv"
 
   unit:
     name: unit (${{ matrix.os }}, Python ${{ matrix.python }})

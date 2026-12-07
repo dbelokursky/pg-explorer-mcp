@@ -179,6 +179,45 @@ def test_import_pg_service_needs_a_file_and_dbeaver_a_workspace(
     assert "not a regular expression" in capsys.readouterr().out
 
 
+def test_import_pg_service_previews_the_sections_of_the_file_and_print_shows_the_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`install.py import pg-service <file>`: the file named is read, and --print shows the entry of the stands
+    instead of registering it, in a preview too."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    file = tmp_path / "service.conf"
+    file.write_text(
+        "[dev7-orders]\nhost=dev7-db\nport=6432\ndbname=orders\nuser=billing\npassword=pw\nsslmode=require\n",
+        encoding="utf-8",
+    )
+    argv = ["import", "pg-service", str(file), "--print", "--client", "cursor", "--lang", "en"]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"reading {file}" in out
+    assert "[dev7.orders.billing]  dev7-db:6432" in out
+    assert "This was a preview, nothing was written." in out
+    assert f"for Cursor, add this to {tmp_path / '.cursor' / 'mcp.json'}:" in out
+    assert '"PG_EXPLORER_MCP_STANDS": "*"' in out
+    assert not (tmp_path / "stands.conf").exists()
+    assert not (tmp_path / ".cursor").exists()
+
+
+def test_an_import_that_would_bring_nothing_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every section of the file was left out (no database, no user): the preview names them and nothing is written."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    file = tmp_path / "service.conf"
+    file.write_text("[reports]\nhost=db\n", encoding="utf-8")
+    assert install.main(["import", "pg-service", str(file), "--lang", "en"]) == 1
+    out = capsys.readouterr().out
+    assert "nothing to import" in out
+    assert "no database" in out
+    assert not (tmp_path / "stands.conf").exists()
+
+
 def test_import_datagrip_reads_the_ides_their_projects_and_the_project_named(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -239,6 +278,27 @@ def test_a_terminal_user_is_offered_the_dbeaver_preview(
     out = capsys.readouterr().out
     assert "2 connections go into" not in out
     assert "To import them, run:" in out
+
+
+def test_a_closed_terminal_ends_the_offer_of_an_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The question was asked and the terminal went away: no preview is run, nothing is written, no traceback."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
+    folder = dbeaver_folder(tmp_path)
+    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: folder)  # noqa: ARG005
+    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: [])  # noqa: ARG005
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def closed(prompt: str) -> str:
+        raise EOFError(prompt)
+
+    monkeypatch.setattr("builtins.input", closed)
+    install.offer_import("en")
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "stands.conf").exists()
 
 
 def test_an_agent_is_told_the_command_that_shows_the_dbeaver_preview(

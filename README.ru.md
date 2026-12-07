@@ -236,10 +236,12 @@ PGDATABASE=hr PGUSER=mcp_hr python3 install.py --name hr --profile schema
 
 #### Другие агенты и редакторы
 
-`--client` регистрирует сервер и в других клиентах MCP — каждому в его файл и в его формате:
+`--client` регистрирует сервер и в других клиентах MCP — каждому в его файл и в его формате (без него сервер
+попадает в GigaCode CLI):
 
 | `--client` | Куда попадает запись |
 |---|---|
+| `gigacode` | `~/.gigacode/settings.json`: GigaCode CLI — сюда сервер попадает без `--client` |
 | `qwen` | `~/.qwen/settings.json` |
 | `vscode` | пользовательский `mcp.json` VS Code (GitHub Copilot в режиме агента), раздел `servers` |
 | `cursor` | `~/.cursor/mcp.json` |
@@ -260,8 +262,8 @@ python3 install.py --client vscode --print    # только показать з
 `--print` подходит для клиента, которого нет в списке, или если файл хочется поправить самому. Файл с
 комментариями не переписывается никогда: `install.py` печатает, что в него добавить. При запуске в
 терминале `install.py`, зарегистрировав сервер, находит другие установленные на машине клиенты и
-предлагает добавить его и туда. Расширение (контекст и команды `/pg:`) есть только для
-Qwen Code.
+предлагает добавить его и туда. Расширение (контекст и команды `/pg:`) есть для Qwen Code и для
+GigaCode CLI (Qwen Code — его открытая основа).
 
 ### 6. Расширение
 
@@ -391,7 +393,7 @@ id | status | created_at
 
 ```text
 В shop.orders нет колонки 'total'. Колонки: id, customer_id, status, created_at.
-Команда DELETE запрещена. Разрешены только команды на чтение: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN и SHOW.
+Команда DELETE запрещена: этот сервер только читает, поэтому скажите пользователю, что изменить данные здесь нельзя. Разрешены команды на чтение: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN и SHOW.
 Среди доступных для чтения нет таблицы или представления 'salaries' в схеме 'hr'. Вызовите list_tables, чтобы увидеть, что есть.
 ```
 
@@ -916,7 +918,7 @@ python3 install.py
 
 ```json
 {"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` — `ok`, `refused` (отказ проверки SQL), `error` (неверные аргументы или ошибка PostgreSQL),
@@ -1145,8 +1147,8 @@ pg-mcp. На PyPI его нет, он ставится только с GitHub �
 клиент должен подключиться к серверу и увидеть расширение.
 
 **Подойдёт ли другой клиент MCP?** Да, любой, который запускает серверы через stdio. `install.py --client`
-пишет запись для VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude Desktop и
-JetBrains ([другие агенты и редакторы](#другие-агенты-и-редакторы)); для любого другого клиента
+пишет запись для GigaCode CLI, VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude
+Desktop, Junie и JetBrains ([другие агенты и редакторы](#другие-агенты-и-редакторы)); для любого другого клиента
 `install.py --client cursor --print` покажет команду, аргументы и переменные `PG*`, которые ему нужны.
 
 **Почему агент отвечает не на том языке?** Язык ответа выбирает модель; сервер просит её отвечать
