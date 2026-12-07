@@ -152,6 +152,31 @@ def finish(tools: list[Tool], names: Sequence[str], *, budget: int, query_log: Q
     return [replace(tool, budget=budget, query_log=query_log, **extra) for tool in present]
 
 
+def schema_of(value: Any, text: str | Callable[[], str] = "error.schema") -> str | None:
+    """The schema argument as every tool takes it: None when left out, else the name without spaces or quotes.
+
+    Anything else, a number or a list, is refused with the text, which says what omitting the argument does;
+    a callable text is called only then, for a message that costs a query.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t(text) if isinstance(text, str) else text())
+    return value.strip().strip('"') or None
+
+
+def database_of(value: Any) -> str | None:
+    """The database argument as the registry takes it: None when left out, else the name without spaces.
+
+    Not a string is refused, as a schema that is not one is (schema_of).
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t("error.database"))
+    return value.strip() or None
+
+
 def limit_property() -> dict[str, Any]:
     """The limit argument of sample_rows: from one row to the most the tool shows."""
     return {
@@ -743,9 +768,7 @@ def list_tables(
     db: Database, schema: Any | None, schemas: Sequence[str] | None = None, glossary: Glossary | None = None
 ) -> list[str]:
     """Readable tables, or with schemas (on a stand) the tables of those schemas."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    schema = schema.strip().strip('"') if schema else None
+    schema = schema_of(schema)
     if glossary is not None:
         glossary.refresh()  # an edited glossary shows up without a restart, as the stands registry does
     if schemas is None:
@@ -781,14 +804,13 @@ def search_schema(
     """Matches of text; on a stand, schemas keeps to the registry's, and limit shares the matches among stands."""
     if not isinstance(text, str) or not text.strip():
         raise ToolError(t("error.text"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
+    schema = schema_of(schema, "error.schema_search")
     fragment = text.strip()
     if glossary is not None:
         glossary.refresh()
     params: dict[str, Any] = {
         "patterns": _like_patterns(fragment),
-        "schema": schema.strip().strip('"') if schema else None,
+        "schema": schema,
         "limit": limit + 1,
     }
     if schemas is None:
@@ -959,13 +981,17 @@ def schema_diagram(
         else:
             what = t("diagram.of_table_alone", table=name)
     else:
-        if not isinstance(schema, str) or not schema.strip():
-            raise ToolError(t("diagram.need_schema", visible=_visible_schemas(db)))
-        name = schema.strip().strip('"')
-        model = diagram.of_schema(db, name)
+
+        def need_schema() -> str:
+            return t("diagram.need_schema", visible=_visible_schemas(db))
+
+        wanted = schema_of(schema, need_schema)
+        if wanted is None:
+            raise ToolError(need_schema())
+        model = diagram.of_schema(db, wanted)
         if not model.tables:
-            raise ToolError(_closed_schema(db, name))
-        what = t("diagram.of_schema", schema=name)
+            raise ToolError(_closed_schema(db, wanted))
+        what = t("diagram.of_schema", schema=wanted)
     tables = plural("diagram.tables", len(model.tables))
     relationships = plural("diagram.relationships", len(model.foreign_keys))
     summary = t("diagram.summary", what=what, tables=tables, relationships=relationships)
@@ -994,9 +1020,7 @@ def _visible_schemas(db: Database) -> str:
 
 def db_health(db: Database, schema: Any = None, schemas: Sequence[str] | None = None) -> list[str]:
     """The database's health, as health.report gathers it; the schema narrows the reading."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    return health.report(db, schema.strip().strip('"') if schema else None, schemas)
+    return health.report(db, schema_of(schema), schemas)
 
 
 def explain_query(db: Database, query: Any, analyze: Any, schemas: Sequence[str] | None = None) -> list[str]:
@@ -1156,10 +1180,8 @@ def split_name(table: Any, schema: Any) -> tuple[str, str | None]:
     """
     if not isinstance(table, str) or not table.strip():
         raise ToolError(t("error.table"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
     whole = table.strip()
-    given = schema.strip().strip('"') if schema else None
+    given = schema_of(schema, "error.schema_search")
     carried, bare = split_qualified(whole)
     if carried is not None and (given is None or carried.strip().strip('"').lower() == given.lower()):
         return bare.strip().strip('"'), carried.strip().strip('"') if given is None else given

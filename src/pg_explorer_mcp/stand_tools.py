@@ -54,6 +54,7 @@ from .tools import (
     ToolError,
     argument,
     connected_lines,
+    database_of,
     db_health,
     describe_table,
     diagram_properties,
@@ -69,6 +70,7 @@ from .tools import (
     sample_rows,
     saved_query_tool,
     schema_diagram,
+    schema_of,
     search_schema,
     split_name,
     split_qualified,
@@ -294,13 +296,32 @@ def _stands_named(registry: Registry) -> str:
     return t("stands.more_stands", names=", ".join(entries[:STANDS_DESCRIBED]), count=len(registry.stands()))
 
 
+def _read(args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments with schema and database as the registry takes them: None when left out, else the name.
+
+    A number where a name should be is refused here, once for every tool of a stand, the way the single-database
+    tools refuse it (schema_of, database_of): the registry used to take such a schema for one left out and ask
+    for it, and such a database for none and read every database.
+    """
+    read = dict(args)
+    if "schema" in read:
+        read["schema"] = schema_of(read["schema"])
+    if "database" in read:
+        read["database"] = database_of(read["database"])
+    return read
+
+
 def _fresh(pool: Pool, handler: Callable[[dict[str, Any]], Answer]) -> Callable[[dict[str, Any]], Answer]:
-    """The handler, run with the pool forgetting the previous call's login: the query log names this call's."""
+    """The handler, run with the pool forgetting the previous call's login and with the arguments read.
+
+    The query log names this call's login, then, not the previous call's; _read refuses a schema or a database
+    that is not a name, once for every tool.
+    """
 
     def run(args: dict[str, Any]) -> Answer:
         pool.forget()
         pool.refresh()
-        return handler(args)
+        return handler(_read(args))
 
     return run
 
@@ -495,7 +516,7 @@ def _search_stands(
 ) -> list[str]:
     """search_schema on every stand at once: one schema with its login, or every schema from the catalog."""
     limit = _share(SEARCH_LIMIT, len(stands))
-    if args.get("schema") in (None, ""):
+    if args.get("schema") is None:
 
         def catalog(db: Database, schemas: list[str] | None) -> list[str]:
             return search_schema(db, text, None, schemas, limit, glossary=glossary)
@@ -840,7 +861,7 @@ def _with_login(pool: Pool, stand: str, args: Arguments, run: Callable[[Target],
     return [target.label, *answer]
 
 
-def _whole_stand(pool: Pool, stand: str, database: Any, run: Catalog) -> list[str]:
+def _whole_stand(pool: Pool, stand: str, database: str | None, run: Catalog) -> list[str]:
     """The catalog of the stand's databases, as for one stand; the outcome is the best any of its databases had."""
     seen: list[str] = []
 
@@ -864,9 +885,10 @@ def _whole_stand(pool: Pool, stand: str, database: Any, run: Catalog) -> list[st
 def _optional_target(pool: Pool, args: Arguments) -> Target | None:
     """The login of the schema the arguments name, or None for the whole stand."""
     stand = pool.registry.stand(args.get("stand"))
-    if args.get("schema") in (None, ""):
+    schema = args.get("schema")
+    if schema is None:
         return None
-    return pool.registry.target(stand, args.get("schema"), args.get("database"))
+    return pool.registry.target(stand, schema, args.get("database"))
 
 
 def _database_schemas(pool: Pool, target: Target) -> list[str] | None:
@@ -884,10 +906,10 @@ def _required_target(pool: Pool, args: Arguments) -> Target:
     return pool.registry.target(stand, args.get("schema"), args.get("database"))
 
 
-def _databases(pool: Pool, stand: str, database: Any) -> list[tuple[str, list[Target]]]:
+def _databases(pool: Pool, stand: str, database: str | None) -> list[tuple[str, list[Target]]]:
     groups = by_database(pool.registry.of_stand(stand))
-    if isinstance(database, str) and database.strip():
-        groups = [group for group in groups if group[0].lower() == database.strip().lower()]
+    if database is not None:
+        groups = [group for group in groups if group[0].lower() == database.lower()]
         if not groups:
             known = ", ".join(name for name, _ in by_database(pool.registry.of_stand(stand)))
             raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
@@ -947,7 +969,7 @@ def _attempt(
 
 
 def _each_database(
-    pool: Pool, stand: str, database: Any, run: Catalog, *, out_of_time: Sequence[str] = ()
+    pool: Pool, stand: str, database: str | None, run: Catalog, *, out_of_time: Sequence[str] = ()
 ) -> list[str]:
     """The lines of run on every database, in name order: one failing does not hide the others.
 

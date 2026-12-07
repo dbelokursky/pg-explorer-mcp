@@ -232,18 +232,19 @@ class Registry:
             )
         return stands
 
-    def target(self, stand: str, schema: Any, database: Any = None) -> Target:
+    def target(self, stand: str, schema: str | None, database: str | None = None) -> Target:
         """The connection for a schema of a stand; database only matters when the schema repeats.
 
         A schema the registry lacks is read through the login of a database that is read as a whole,
-        when every database in question is one; with several of them, database says which.
+        when every database in question is one; with several of them, database says which. Both come
+        as the tools read them (schema_of, database_of): a name, or None; a number is refused before.
         """
-        if not isinstance(schema, str) or not schema.strip():
+        if schema is None or not schema.strip():
             raise StandError(t("stands.no_schema_argument", stand=stand, schemas=self.schemas_hint(stand)))
         wanted = schema.strip().strip('"').lower()
         chosen = self.of_stand(stand)
         matches = [target for target in chosen if target.schema.lower() == wanted]
-        if isinstance(database, str) and database.strip():
+        if database is not None and database.strip():
             named = database.strip().lower()
             chosen = [target for target in chosen if target.database.lower() == named]
             if matches and not any(target in chosen for target in matches):

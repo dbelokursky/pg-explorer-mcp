@@ -510,6 +510,47 @@ class TestOfflineTools:
             tools["describe_table"].call({"stand": "dev1", "table": "parcels"})
         assert str(caught.value).startswith("dev1 / orders: Nothing accepts connections at 127.0.0.1:")
 
+    LIST_ALL = "schema must be a string with the name of a schema; omit it to list all schemas"
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments", "message"),
+        [
+            ("list_tables", {"stand": "dev1", "schema": 5}, LIST_ALL),
+            ("describe_table", {"stand": "dev1", "table": "parcels", "schema": 5}, LIST_ALL),
+            ("explain_query", {"stand": "dev1", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("run_select", {"stand": "dev1", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("run_select", {"stands": "dev*", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("compare_schema", {"stand_a": "dev1", "stand_b": "dev2", "schema": 5}, LIST_ALL),
+        ],
+    )
+    def test_a_schema_that_is_not_a_string_is_refused_as_one_database_refuses_it(
+        self, pool: Pool, tool: str, arguments: dict[str, Any], message: str
+    ) -> None:
+        """The registry took such a schema for one left out and asked for it, as if the model had passed nothing."""
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call(arguments)
+        assert str(caught.value) == message
+        assert (pool.open_count(), pool.outcomes) == (0, {})  # refused before any stand was asked
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("list_tables", {"stand": "dev1", "database": 5}),
+            ("run_select", {"stand": "dev1", "schema": "billing", "database": 5, "query": "SELECT 1"}),
+            ("run_select", {"stands": "dev*", "schema": "billing", "database": 5, "query": "SELECT 1"}),
+        ],
+    )
+    def test_a_database_that_is_not_a_string_is_refused(self, pool: Pool, tool: str, arguments: dict[str, Any]) -> None:
+        """list_tables silently listed every database, and run_select asked to pass database although it was passed."""
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call(arguments)
+        assert str(caught.value) == (
+            "database must be a string with the name of a database; omit it when the schema is in one"
+        )
+        assert (pool.open_count(), pool.outcomes) == (0, {})
+
     def test_a_named_failure_keeps_its_outcome_in_the_query_log(
         self, pool: Pool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -60,12 +60,17 @@ def test_interruption_keeps_partial_evidence_and_marks_remaining_checks(failure:
     assert database_module.deadline() is None
 
 
-@pytest.mark.parametrize("schema", [123, [], " "])
+@pytest.mark.parametrize("schema", [123, []])
 def test_invalid_schema_does_not_connect(schema: Any) -> None:
     db = Evidence()
     with pytest.raises(ToolError):
         db_health(db, schema)
     assert not db.calls
+
+
+def test_a_blank_schema_is_one_left_out() -> None:
+    """A model sends "" or " " for an argument it means to leave out: the tools take it so, as Tool.call does."""
+    assert db_health(Evidence(), " ") == db_health(Evidence())
 
 
 def test_unknown_sqlstate_and_russian_report(russian: None) -> None:  # noqa: ARG001

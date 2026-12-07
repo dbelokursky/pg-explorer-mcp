@@ -25,6 +25,7 @@ EN: dict[str, str] = {
     "error.none": "none",
     "error.schema": "schema must be a string with the name of a schema; omit it to list all schemas",
     "error.schema_search": "schema must be a string with the name of a schema; omit it to search every schema",
+    "error.database": "database must be a string with the name of a database; omit it when the schema is in one",
     "error.table": 'table must be a non-empty string such as "orders" or "sales.orders"',
     "error.columns": 'columns must be a comma-separated string such as "id, total"',
     "error.text": 'text must be a non-empty string such as "order"',
@@ -86,6 +87,9 @@ RU: dict[str, str] = {
     "error.schema": ("Параметр schema должен быть строкой с именем схемы; чтобы увидеть все схемы, не передавайте его"),
     "error.schema_search": (
         "Параметр schema должен быть строкой с именем схемы; чтобы искать во всех схемах, не передавайте его"
+    ),
+    "error.database": (
+        "Параметр database должен быть строкой с именем базы; не передавайте его, если схема есть только в одной базе"
     ),
     "error.table": 'Параметр table должен быть непустой строкой, например "orders" или "sales.orders"',
     "error.columns": 'Параметр columns должен быть строкой с именами через запятую, например "id, total"',
