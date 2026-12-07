@@ -2,9 +2,10 @@ name: tests
 
 # A pull request gets the checks that catch real mistakes in a few minutes: no macOS (its runners
 # queue for long, and GitHub cancels them when there are none) and three PostgreSQL versions instead
-# of six. A push to develop or main runs the whole set, and so does the night run on develop: a merge
-# that auto-merge made with the workflow's own token starts no push run. Windows stays in both: most
-# users run it, and it has caught code pages and a login refusal that Linux never shows.
+# of six. The whole set runs every night on develop, and on a push to develop or main made by a person:
+# the merges of auto-merge are pushes of github-actions[bot], and a workflow's own token starts no run.
+# Windows stays in both: most users run it, and it has caught code pages and a login refusal that
+# Linux never shows.
 #
 # GitHub takes the schedule, and workflow_dispatch, from the default branch, main: the night run
 # checks out develop itself, and it starts once a release has brought this file to main.

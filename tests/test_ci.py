@@ -77,3 +77,10 @@ def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
     for part in ("uv lock --check", "uv build", "dist/*.whl", "package_smoke.py"):
         assert part in package, part
     assert 'python: ["3.9", "3.14"]' in package  # the oldest and the newest Python the package is for
+
+
+def test_the_header_tells_whose_pushes_start_no_run() -> None:
+    """The header promised a push run on every merge; the merges are the bot's, and GitHub starts none for them."""
+    header = text("tests.yml").split("\non:", 1)[0]
+    assert "github-actions[bot]" in header
+    assert "A push to develop or main runs the whole set" not in header
