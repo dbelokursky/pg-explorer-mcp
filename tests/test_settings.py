@@ -240,6 +240,24 @@ class FailingSetup(FakeConnection):
             raise pg8000.exceptions.InterfaceError("network error")
 
 
+class Dropping(FakeConnection):
+    """A session that drops, as the driver reports it, at the first statement of its transaction; counts its close."""
+
+    def __init__(self, *, drops: bool) -> None:
+        super().__init__()
+        self.drops = drops
+        self.closed = 0
+
+    def execute_unnamed(self, sql: str) -> SimpleNamespace:
+        if self.drops:
+            self.drops = False
+            raise pg8000.exceptions.InterfaceError("network error")
+        return super().execute_unnamed(sql)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 class TestSessionSetup:
     """The session is set up after the login: what fails there is a failure of the driver too (ADR 0001)."""
 
@@ -336,6 +354,41 @@ class TestEveryCallIsOneTransaction:
             "DECLARE pg_explorer_mcp_rows NO SCROLL CURSOR FOR SELECT 1",
             "FETCH FORWARD 1 FROM pg_explorer_mcp_rows",
             "FETCH FORWARD 5 FROM pg_explorer_mcp_rows",
+            "ROLLBACK",
+        ]
+
+    def test_a_session_that_drops_once_costs_one_transact_and_a_second_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The retry belongs to the one skeleton of query and _read (db._transact): query() goes through it
+        once, and inside that one call the statement runs again on a session of its own."""
+        sessions: list[Dropping] = []
+
+        def opening(self: Database) -> Dropping:  # noqa: ARG001
+            sessions.append(Dropping(drops=len(sessions) == 0))
+            return sessions[-1]
+
+        monkeypatch.setattr(Database, "_connect", opening)
+        calls: list[str] = []
+        transact = Database._transact
+
+        def counting(self: Database, body: Any) -> Any:
+            calls.append("transact")
+            return transact(self, body)
+
+        monkeypatch.setattr(Database, "_transact", counting)
+        database = Database({"PGUSER": "app", "PGPASSFILE": os.devnull})
+        assert database.query("SELECT 1") == [[1]]
+        assert calls == ["transact"]  # one query is one transaction skeleton, the drop inside it included
+        assert len(sessions) == 2  # the statement ran on a second session within that one skeleton
+        assert (sessions[0].closed, sessions[1].closed) == (1, 0)  # the dropped one was closed first
+        assert sessions[0].statements[-2:] == [
+            "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = 5000",
+            "ROLLBACK",
+        ]
+        assert sessions[1].statements[-3:] == [
+            "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = 5000",
+            "SELECT 1",
             "ROLLBACK",
         ]
 

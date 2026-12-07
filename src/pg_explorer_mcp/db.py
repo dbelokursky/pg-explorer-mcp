@@ -20,11 +20,11 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pg8000.exceptions
 import pg8000.native
@@ -32,6 +32,7 @@ import pg8000.native
 from . import environment, passwords
 from .i18n import t
 
+T = TypeVar("T")
 # No route to the host: with the stands behind a VPN, the usual sign that the VPN is down.
 _NO_ROUTE = frozenset(
     code for code in (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, getattr(errno, "EHOSTDOWN", None)) if code
@@ -306,22 +307,7 @@ class Database:
 
     def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
         """Run exactly one statement in a transaction of its own; :name placeholders take values from params."""
-        with self._turn():
-            for attempt in (1, 2):
-                conn = self._connection()
-                try:
-                    conn.execute_simple(transaction_start(self.settings))
-                    try:
-                        return _run_one_statement(conn, sql, params)
-                    finally:
-                        conn.execute_simple("ROLLBACK")
-                except pg8000.exceptions.DatabaseError as exc:
-                    raise _query_failed(exc) from exc
-                except (pg8000.exceptions.InterfaceError, OSError) as exc:
-                    self.close()
-                    if attempt == 2:
-                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
-        raise AssertionError("unreachable")
+        return self._transact(lambda conn: _run_one_statement(conn, sql, params))
 
     def read_only(self, sql: str, max_rows: int, *, cursor: bool) -> tuple[list[str], list[Sequence[Any]], bool]:
         """Run one statement inside a READ ONLY transaction that is always rolled back.
@@ -339,32 +325,20 @@ class Database:
         return self._read(sql, max_rows, cursor=True)
 
     def _read(self, sql: str, max_rows: int, *, cursor: bool) -> Rows:
-        with self._turn():
-            for attempt in (1, 2):
-                conn = self._connection()
-                try:
-                    conn.execute_simple(transaction_start(self.settings))
-                    try:
-                        if cursor:
-                            columns, rows, more, heavy = _fetch(conn, sql, max_rows)
-                        else:
-                            context = conn.execute_unnamed(sql)
-                            columns = [str(column["name"]) for column in context.columns or []]
-                            rows, more, heavy = list(context.rows or []), False, False
-                    finally:
-                        conn.execute_simple("ROLLBACK")
-                except pg8000.exceptions.DatabaseError as exc:
-                    raise _query_failed(exc) from exc
-                except (pg8000.exceptions.InterfaceError, OSError) as exc:
-                    self.close()
-                    if attempt == 2:
-                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
-                    continue
-                returned = rows[:max_rows]
-                if not overdue():  # rows that arrive after the call has answered count for no call
-                    self._counters.count(len(returned))
-                return Rows(columns, returned, more or len(rows) > max_rows, heavy)
-        raise AssertionError("unreachable")
+        """One statement's rows, cut to max_rows and counted for the query log; _transact does the rest."""
+
+        def body(conn: pg8000.native.Connection) -> tuple[list[str], list[Sequence[Any]], bool, bool]:
+            if cursor:
+                return _fetch(conn, sql, max_rows)
+            context = conn.execute_unnamed(sql)
+            columns = [str(column["name"]) for column in context.columns or []]
+            return columns, list(context.rows or []), False, False
+
+        columns, rows, more, heavy = self._transact(body)
+        returned = rows[:max_rows]
+        if not overdue():  # rows that arrive after the call has answered count for no call
+            self._counters.count(len(returned))
+        return Rows(columns, returned, more or len(rows) > max_rows, heavy)
 
     def server_info(self) -> dict[str, str]:
         """Database, role, version, read-only flag and statement timeout, as status shows them."""
@@ -384,6 +358,33 @@ class Database:
 
     def _lost(self, exc: Exception) -> str:
         return t("db.lost", target=self.describe_target(), error=exc)
+
+    def _transact(self, body: Callable[[pg8000.native.Connection], T]) -> T:
+        """What body returns, read on the session inside a transaction of its own that is always rolled back.
+
+        One skeleton for query and _read: the session for one transaction (_turn), BEGIN with the limits
+        of the call and ROLLBACK whatever happened in between, and what a failure means. A statement the
+        server rejects is QueryFailedError. A connection that drops is closed and the statement runs once
+        more on a new session, as a pooler may have taken the old one between two calls; a second drop
+        is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
+        the attempts: its failures are already DatabaseUnavailableError, with every host that was tried.
+        """
+        with self._turn():
+            for attempt in (1, 2):
+                conn = self._connection()
+                try:
+                    conn.execute_simple(transaction_start(self.settings))
+                    try:
+                        return body(conn)
+                    finally:
+                        conn.execute_simple("ROLLBACK")
+                except pg8000.exceptions.DatabaseError as exc:
+                    raise _query_failed(exc) from exc
+                except (pg8000.exceptions.InterfaceError, OSError) as exc:
+                    self.close()
+                    if attempt == 2:
+                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
+        raise AssertionError("unreachable")
 
     @contextlib.contextmanager
     def _turn(self) -> Iterator[None]:
