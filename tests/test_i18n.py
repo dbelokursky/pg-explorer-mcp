@@ -29,6 +29,8 @@ PLURAL_SUFFIX = re.compile(r"\.(one|few|many|other)$")
 SOURCES = [*sorted((ROOT / "src" / "pg_explorer_mcp").glob("*.py")), ROOT / "install.py"]
 # t("key") and plural("key", n): the texts the code asks for by name.
 REQUESTED = re.compile(r"""\b(t|plural)\(\s*["']([\w.]+)["']\s*[,)]""")
+# argument("table") asks for argument.table: the key is built from the name of the argument.
+ARGUMENT = re.compile(r"""\bargument\(\s*["'](\w+)["']""")
 # Any string literal shaped like a key, including keys kept in tables and conditionals.
 KEY_LITERAL = re.compile(r'["\']([a-z_]+(?:\.[a-z_]+)+)["\']')
 
@@ -43,6 +45,11 @@ def placeholders(template: str) -> set[str]:
 
 def source(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def arguments_asked(text: str) -> list[str]:
+    """The keys argument() builds in this source: one per call, argument.<name>."""
+    return [f"argument.{name}" for name in ARGUMENT.findall(text)]
 
 
 def keys_named_by_data() -> set[str]:
@@ -78,11 +85,15 @@ class TestCatalog:
 
     def test_every_text_the_code_asks_for_exists(self) -> None:
         for path in SOURCES:
-            for function, key in REQUESTED.findall(source(path)):
+            text = source(path)
+            for function, key in REQUESTED.findall(text):
                 for language, catalog in i18n.CATALOG.items():
                     forms = [f"{key}.{form}" for form in i18n.PLURAL_FORMS[language]] if function == "plural" else [key]
                     missing = [form for form in forms if form not in catalog]
                     assert not missing, f"{path.name}: {language} has no {missing}"
+            for key in arguments_asked(text):
+                missing = [language for language, catalog in i18n.CATALOG.items() if key not in catalog]
+                assert not missing, f"{path.name}: {missing} have no {key}"
 
     def test_every_text_named_by_data_exists(self) -> None:
         for catalog in i18n.CATALOG.values():
@@ -92,6 +103,7 @@ class TestCatalog:
         named = keys_named_by_data()
         for path in SOURCES:
             named.update(KEY_LITERAL.findall(source(path)))
+            named.update(arguments_asked(source(path)))
         assert {base(key) for key in i18n.EN} - named == set()
 
 

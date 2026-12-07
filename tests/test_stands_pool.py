@@ -277,6 +277,33 @@ class TestOfflineTools:
         assert "analyze" not in tools["explain_query"].properties
         assert "stand" not in tools["describe_table"].description  # the rule is in the instructions, once
 
+    def test_the_stand_arguments_are_listed_as_they_were(self, pool: Pool, tools: dict[str, Tool]) -> None:
+        """Both builders build their arguments with argument() now: a stand's argument keeps its own text."""
+        analyst = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        assert analyst["explain_query"].describe()["inputSchema"]["properties"]["analyze"] == {
+            "type": "boolean",
+            "description": "Run the query for real timings.",
+        }
+        assert tools["list_tables"].describe()["inputSchema"]["properties"] == {
+            "stand": {"type": "string", "description": "One of the stands: dev1–dev2, ift1."},
+            "schema": {"type": "string", "description": "One schema; omit for the whole stand."},
+            "database": {"type": "string", "description": "Only when the schema is in several databases."},
+        }
+        assert analyst["run_select"].describe()["inputSchema"]["properties"]["schema"]["description"] == (
+            "Schema whose login runs the query; names resolve in it."
+        )
+
+    def test_a_saved_query_on_a_stand_is_listed_with_its_schema(self, pool: Pool, tmp_path: Path) -> None:
+        """One builder for both modes; on a stand the schema is required, since it is the one the data is read in."""
+        file = write(tmp_path / "queries.conf", "[one]\nquery = SELECT 1\n")
+        saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(file)})
+        tool = by_name(build_stand_tools(pool, str(ROOT), profile="analyst", saved=saved))["run_saved_query"]
+        schema = tool.describe()["inputSchema"]
+        assert (schema["required"], list(schema["properties"])) == (
+            ["schema", "name"],
+            ["stand", "schema", "database", "name"],
+        )
+
     def test_status_without_a_stand_lists_the_stands_and_connects_nowhere(
         self, pool: Pool, tools: dict[str, Tool]
     ) -> None:

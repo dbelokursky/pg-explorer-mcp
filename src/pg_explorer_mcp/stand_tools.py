@@ -52,12 +52,13 @@ from .tools import (
     Answer,
     Tool,
     ToolError,
+    argument,
     connected_lines,
     db_health,
     describe_table,
     diagram_properties,
     explain_query,
-    glossary_and_queries_warnings,
+    finish,
     limit_property,
     list_tables,
     offered_tools,
@@ -66,12 +67,12 @@ from .tools import (
     run_saved_query,
     run_select,
     sample_rows,
+    saved_query_tool,
     schema_diagram,
     search_schema,
     split_name,
     split_qualified,
-    status_head,
-    status_tail,
+    status_frame,
     store_lines,
     tool_text,
 )
@@ -127,22 +128,21 @@ def build_stand_tools(
     offered = offered_tools(names, saved)
     analyze = profile == "analyst"
     query_log = query_log or QueryLog(None)
-    stand = {"type": "string", "description": t("argument.stand", stands=_stands_named(pool.registry))}
-    stands = {"type": "string", "description": t("argument.stands", limit=MAX_STANDS_PER_CALL)}
-    database = {"type": "string", "description": t("argument.database")}
-    data_schema = {"type": "string", "description": t("argument.schema_data")}
-    any_schema = {"type": "string", "description": t("argument.schema_stand")}
-    table = {"type": "string", "description": t("argument.table")}
-    query = {"type": "string", "description": t("argument.query")}
-    saved_name = {"type": "string", "description": t("argument.saved_query")}
+    stand = argument("stand", stands=_stands_named(pool.registry))
+    stands = argument("stands", limit=MAX_STANDS_PER_CALL)
+    database = argument("database")
+    data_schema = argument("schema_data")
+    any_schema = argument("schema_stand")
+    table = argument("table")
+    query = argument("query")
     explain_properties: dict[str, Any] = {"stand": stand, "schema": data_schema, "database": database, "query": query}
     if analyze:
-        explain_properties["analyze"] = {"type": "boolean", "description": t("argument.analyze")}
+        explain_properties["analyze"] = argument("analyze", type="boolean")
     tools = [
         Tool(
             name="status",
             **tool_text("status", stands_note=True),
-            properties={"stand": {"type": "string", "description": t("argument.stand_status")}},
+            properties={"stand": argument("stand_status")},
             handler=lambda args: stand_status(
                 pool,
                 install_dir,
@@ -177,7 +177,7 @@ def build_stand_tools(
             properties={
                 "stand": stand,
                 "stands": stands,
-                "text": {"type": "string", "description": t("argument.text")},
+                "text": argument("text"),
                 "schema": any_schema,
                 "database": database,
             },
@@ -195,10 +195,10 @@ def build_stand_tools(
             name="compare_schema",
             **tool_text("compare_schema"),
             properties={
-                "stand_a": {"type": "string", "description": t("argument.stand_a")},
-                "stand_b": {"type": "string", "description": t("argument.stand_b")},
-                "stands": {"type": "string", "description": t("argument.stands_compare", limit=MAX_STANDS_PER_CALL)},
-                "schema": {"type": "string", "description": t("argument.schema_compare")},
+                "stand_a": argument("stand_a"),
+                "stand_b": argument("stand_b"),
+                "stands": argument("stands_compare", limit=MAX_STANDS_PER_CALL),
+                "schema": argument("schema_compare"),
                 "database": database,
             },
             required=("stand_a", "schema"),
@@ -209,7 +209,7 @@ def build_stand_tools(
             **tool_text("schema_diagram"),
             properties={
                 "stand": stand,
-                "schema": {"type": "string", "description": t("argument.schema_diagram_stand")},
+                "schema": argument("schema_diagram_stand"),
                 "database": database,
                 **diagram_properties(),
             },
@@ -231,7 +231,7 @@ def build_stand_tools(
                 "table": table,
                 "schema": any_schema,
                 "database": database,
-                "columns": {"type": "string", "description": t("argument.columns")},
+                "columns": argument("columns"),
                 "limit": limit_property(),
             },
             required=("stand", "table"),
@@ -251,31 +251,20 @@ def build_stand_tools(
             required=("schema", "query"),
             handler=lambda args: stand_run(pool, args),
         ),
-        *(
-            []
-            if saved is None or not saved.queries
-            else [
-                Tool(
-                    name="run_saved_query",
-                    **tool_text("run_saved_query"),
-                    properties={"stand": stand, "schema": data_schema, "database": database, "name": saved_name},
-                    required=("schema", "name"),
-                    handler=lambda args: stand_run_saved(pool, args, saved),
-                )
-            ]
+        *saved_query_tool(
+            saved,
+            {"stand": stand, "schema": data_schema, "database": database, "name": argument("saved_query")},
+            lambda queries: lambda args: stand_run_saved(pool, args, queries),
+            required=("schema", "name"),  # on a stand the data is read in the schema named
         ),
     ]
-    present = [tool for tool in tools if tool.name in names]
-    return [
-        replace(
-            tool,
-            handler=_fresh(pool, tool.handler),
-            budget=budget,
-            query_log=query_log,
-            missing_hint=lambda args, missing: _schema_left_out(pool, args, missing),
-        )
-        for tool in present
-    ]
+    return finish(
+        [replace(tool, handler=_fresh(pool, tool.handler)) for tool in tools],
+        names,
+        budget=budget,
+        query_log=query_log,
+        missing_hint=lambda args, missing: _schema_left_out(pool, args, missing),
+    )
 
 
 def _schema_left_out(pool: Pool, args: Arguments, missing: Sequence[str]) -> str | None:
@@ -334,16 +323,24 @@ def stand_status(
     registry = pool.registry
     stands = registry.stands()
     about, store_warnings = store_lines(pool.passwords, off=pool.passwords_off)
-    lines = [
-        *status_head(install_dir, name=name),
-        # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
-        Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
-        t("status.registry", files=", ".join(registry.files) or t("error.none")),
-        *about,
-        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
-    ]
-    complained = (*warnings, *store_warnings, *glossary_and_queries_warnings(glossary, saved))
-    lines.extend(t("status.warning", warning=warning) for warning in (*complained, *registry_warnings(registry)))
+    lines = status_frame(
+        install_dir,
+        name=name,
+        profile=profile,
+        names=names,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+        lead=[
+            # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
+            Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
+            t("status.registry", files=", ".join(registry.files) or t("error.none")),
+        ],
+        about=about,
+        complained=(*warnings, *store_warnings),
+    )
+    # The registry's own problems come last.
+    lines.extend(t("status.warning", warning=warning) for warning in registry_warnings(registry))
     if not isinstance(stand, str) or not stand.strip():
         lines.append(
             t(

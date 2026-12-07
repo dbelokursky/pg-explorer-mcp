@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from pg_explorer_mcp.db import Database
+from pg_explorer_mcp.glossary import Glossary
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.tools import PROFILES, Tool, build_tools, profile_from_env
-from tests.helpers import ROOT
+from tests.helpers import ROOT, by_name, write
 
 
 def tools_for(profile: str, warning: str | None = None) -> dict[str, Tool]:
@@ -57,3 +58,64 @@ def test_saved_queries_add_their_tool_where_the_profile_says(tmp_path: Path) -> 
 def test_only_analysts_may_ask_explain_to_run_the_query() -> None:
     assert "analyze" not in tools_for("explore")["explain_query"].properties
     assert "analyze" in tools_for("analyst")["explain_query"].properties
+
+
+def test_an_argument_is_listed_as_it_was() -> None:
+    """Both builders build their arguments with argument() now: a string with its text, and analyze a boolean."""
+    assert tools_for("analyst")["explain_query"].describe()["inputSchema"] == {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "One SQL statement."},
+            "analyze": {"type": "boolean", "description": "Run the query for real timings."},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+    assert tools_for("explore")["search_schema"].describe()["inputSchema"]["properties"]["schema"] == {
+        "type": "string",
+        "description": "Schema to look in; omit for every readable schema.",
+    }
+
+
+def test_the_saved_query_tool_is_listed_as_it_was(tmp_path: Path) -> None:
+    file = tmp_path / "queries.conf"
+    file.write_text("[one]\nquery = SELECT 1\n", encoding="utf-8")
+    saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(file)})
+    tools = build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="analyst", saved=saved)
+    assert by_name(tools)["run_saved_query"].describe()["inputSchema"] == {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": 'Name of a query the group saved, e.g. "orders_by_status".'}
+        },
+        "required": ["name"],
+        "additionalProperties": False,
+    }
+
+
+def test_status_keeps_the_order_of_its_blocks_whatever_is_configured(
+    unreachable_env: dict[str, str], tmp_path: Path
+) -> None:
+    """The frame is one builder now: the catalogs come before the warnings, and the warnings before the database."""
+    glossary_file = write(tmp_path / "glossary.conf", "[term orders]\nen = Orders of the shop\n")
+    queries_file = write(tmp_path / "queries.conf", "[one]\nquery = SELECT 1\n")
+    glossary = Glossary.from_env({"PG_EXPLORER_MCP_GLOSSARY_FILE": str(glossary_file)})
+    saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(queries_file)})
+    status = build_tools(
+        Database(unreachable_env),
+        str(ROOT),
+        warnings=["a warning of start-up"],
+        glossary=glossary,
+        saved=saved,
+    )[0]
+    lines = status.call({}).splitlines()
+    starts = (
+        "profile: ",
+        "language: ",
+        "query log: ",
+        "glossary: ",
+        "saved queries: ",
+        "warning: ",
+        "database: unavailable",
+    )
+    places = [next(i for i, line in enumerate(lines) if line.startswith(start)) for start in starts]
+    assert places == sorted(places), lines
