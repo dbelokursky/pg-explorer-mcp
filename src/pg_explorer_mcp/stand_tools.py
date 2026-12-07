@@ -572,7 +572,15 @@ def stand_health(pool: Pool, args: Arguments) -> list[str]:
             schemas = _database_schemas(pool, target)
             return [target.label, *db_health(pool.database(target), target.schema, schemas)]
         stand = pool.registry.stand(args.get("stand"))
-        return _each_database(pool, stand, args.get("database"), lambda db, schemas: db_health(db, None, schemas))
+        # The budget is one for the whole stand (ADR 0009): spent between two databases, the next one takes no
+        # connection, and the answer ends as a database's own report does, keeping what the others read.
+        return _each_database(
+            pool,
+            stand,
+            args.get("database"),
+            lambda db, schemas: db_health(db, None, schemas),
+            out_of_time=[t("health.budget")],
+        )
 
 
 def stand_sample(pool: Pool, args: Arguments) -> list[str]:
@@ -909,13 +917,27 @@ def _attempt(
         return None  # the server turned this login down: the next one may do
 
 
-def _each_database(pool: Pool, stand: str, database: Any, run: Catalog) -> list[str]:
+def _each_database(
+    pool: Pool, stand: str, database: Any, run: Catalog, *, out_of_time: Sequence[str] = ()
+) -> list[str]:
+    """The lines of run on every database, in name order: one failing does not hide the others.
+
+    out_of_time is what ends the answer where the time budget of the call runs out between two databases:
+    the next one takes no connection (Pool.database raises OverdueError), and what the databases before it
+    read stands, as health.report keeps it within one. Without it the error goes on: a thread of a call over
+    several stands whose call has answered keeps nothing.
+    """
     lines: list[str] = []
     down: Down = {}
     for name, sections in _databases(pool, stand, database):
         lines.append(f"{stand} / {name}")
         try:
             lines.extend(_catalog(pool, sections, run, down))
+        except OverdueError:
+            if not out_of_time:
+                raise
+            lines.extend(out_of_time)
+            break
         except (DatabaseUnavailableError, QueryFailedError, ToolError) as exc:
             lines.append(f"  {exc}")  # one database failing does not hide the others
     return lines

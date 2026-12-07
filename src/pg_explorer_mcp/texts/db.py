@@ -16,6 +16,7 @@ EN: dict[str, str] = {
     ),
     "db.bad_sslmode": "PGSSLMODE={value!r} is not one of {choices}",
     "db.not_a_number": "{name}={value!r} is not a number",
+    "db.port_range": "{name}={value!r} is not a port number from 1 to 65535",
     "db.ports_mismatch": (
         "PGPORT={value!r} lists {ports} ports for {hosts} hosts: give one port for all of them, or one for each"
     ),
@@ -59,6 +60,7 @@ RU: dict[str, str] = {
     ),
     "db.bad_sslmode": "PGSSLMODE={value!r} — не один из вариантов: {choices}",
     "db.not_a_number": "{name}={value!r} — не число",
+    "db.port_range": "{name}={value!r} — не номер порта от 1 до 65535",
     "db.ports_mismatch": (
         "PGPORT={value!r}: портов {ports}, а хостов {hosts}; укажите один порт для всех или по одному на хост"
     ),

@@ -161,6 +161,7 @@ class TestLoadRegistry:
             "[dev1.orders.nohost]\nport=5432\n"
             "[dev1.orders.badport]\nhost=db\nport=5432x\n"
             "[dev1.orders.slow]\nhost=db\nconnect_timeout=ten\nnonsense\n"
+            "[dev1.orders.highport]\nhost=db\nport=99999\n"
             "[dev1.orders.billing]\nhost=db\n",
         )
         registry = loaded(STANDS_ON, [own])
@@ -170,6 +171,8 @@ class TestLoadRegistry:
             f"stand connection dev1.orders.nohost in {own} has no host, skipped",
             f"stand connection dev1.orders.badport in {own} has port='5432x', not a number, skipped",
             f"stand connection dev1.orders.slow in {own} has connect_timeout='ten', not a number, skipped",
+            f"stand connection dev1.orders.highport in {own}: "
+            "PGPORT='99999' is not a port number from 1 to 65535, skipped",
         ]
 
     def test_a_stand_may_list_several_hosts_with_one_port_each(self, tmp_path: Path) -> None:

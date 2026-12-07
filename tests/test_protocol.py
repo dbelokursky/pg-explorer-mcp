@@ -154,6 +154,25 @@ class TestLegacyProtocol:
         assert reply is not None
         assert json.loads(reply)["error"]["code"] == PARSE_ERROR
 
+    def test_a_line_nested_deeper_than_the_scanner_goes_is_a_parse_error_and_the_server_goes_on(
+        self, server: Server
+    ) -> None:
+        """json.loads of a deeply nested line raises RecursionError, not ValueError: main() died on it, and the agent
+        lost its server. A thousand is enough on Python 3.9; the C recursion limit of the scanner on 3.14 is past
+        50 000, so a million, still 2 MB."""
+        deep = b"[" * 1_000_000 + b"]" * 1_000_000
+        with pytest.raises(RecursionError):
+            json.loads(deep)  # the premise
+        reply = server.handle_line(deep)
+        assert reply is not None
+        assert json.loads(reply)["error"] == {"code": PARSE_ERROR, "message": "Parse error: the line is not valid JSON"}
+        assert [tool["name"] for tool in call(server, "tools/list")["result"]["tools"]] == [
+            "echo",
+            "fail",
+            "need",
+            "crash",
+        ]
+
     @pytest.mark.parametrize(
         "message",
         [

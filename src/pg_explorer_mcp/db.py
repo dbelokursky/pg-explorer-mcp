@@ -89,6 +89,9 @@ class OverdueError(Exception):
 # For a thread that asks one stand of a call over several, when that call answers (time.monotonic());
 # None in the call's own thread. The call answers then without the stands still at work (ADR 0006).
 _deadline: ContextVar[float | None] = ContextVar("pg_mcp_deadline", default=None)
+# Whether this context is such a thread's (answer_by). time_budget() sets the same deadline for the call's own
+# thread, so the deadline alone does not tell the two apart: the pool goes by this (Pool.database).
+_worker: ContextVar[bool] = ContextVar("pg_mcp_worker", default=False)
 # Only explicitly budgeted diagnostics shorten running statements. Multi-stand response deadlines
 # retain their existing behavior: the worker may finish its current statement after the response.
 _query_deadline: ContextVar[float | None] = ContextVar("pg_mcp_query_deadline", default=None)
@@ -102,11 +105,21 @@ def answer_by(deadline: float) -> None:
     later count for no call.
     """
     _deadline.set(deadline)
+    _worker.set(True)
 
 
 def deadline() -> float | None:
     """When the call this context works for answers; None in the call's own thread."""
     return _deadline.get()
+
+
+def worker() -> bool:
+    """Whether this context is a thread asking one stand of a call over several (answer_by).
+
+    Not the call's own thread working within a time budget (time_budget), which sets the same deadline:
+    that thread is the call still, and the pool treats it so.
+    """
+    return _worker.get()
 
 
 @contextlib.contextmanager
@@ -484,7 +497,10 @@ def _weight(value: Any) -> int:
 def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
     """A connection to one host, or DatabaseUnavailableError with what went wrong there."""
     socket_dir = endpoint.host if endpoint.host.startswith("/") else None
-    attempts = _ssl_attempts(settings)
+    try:
+        attempts = _ssl_attempts(settings)
+    except OSError as exc:  # PGSSLROOTCERT names no file, or no certificate: nothing reached the host yet
+        raise DatabaseUnavailableError(t("db.tls", where=endpoint.address, detail=exc), host_down=True) from exc
     for number, ssl_context in enumerate(attempts, start=1):
         try:
             conn = pg8000.native.Connection(
@@ -541,9 +557,12 @@ def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.nati
         conn.run(f"SET statement_timeout = {int(settings.statement_timeout_ms)}")
         if settings.search_path:
             conn.run(f"SET search_path = {_quote_ident(settings.search_path)}, public")
-    except pg8000.exceptions.Error as exc:
-        conn.close()
-        raise DatabaseUnavailableError(t("db.session_setup", error=exc)) from exc
+    except (pg8000.exceptions.Error, OSError) as exc:
+        # The first read of an answer is outside pg8000's own try (core._read): a socket that times out or
+        # drops there raises its OSError itself. The session is gone either way, and closing it may fail too.
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise DatabaseUnavailableError(t("db.session_setup", error=exc), host_down=_host_down(exc)) from exc
     return conn
 
 
@@ -604,6 +623,11 @@ def socket_timeout(settings: Settings) -> int:
 def _host_down(exc: Exception) -> bool:
     """Whether the host did not answer at all, so that no login on it can succeed right now."""
     cause = exc.__cause__ if exc.__cause__ is not None else exc
+    # A timeout is a silent host whatever pg8000 wrapped it in: from the second read on, the driver reports it
+    # as "network error" (InterfaceError) with the socket.timeout underneath, which _dropped would take for a host
+    # that answered (ADR 0006: one timeout per call, not one per login).
+    if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(exc.__cause__, (socket.timeout, TimeoutError)):
+        return True
     if isinstance(cause, ssl.SSLError) or _dropped(exc):
         return False  # the host accepted the connection: it answered
     return isinstance(cause, OSError)
@@ -627,8 +651,8 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     """Hosts paired with their ports the way libpq pairs PGHOST and PGPORT.
 
     Both are comma-separated lists; a single port goes with every host, otherwise there is one per
-    host. An empty host means localhost. ValueError explains a port that is not a number, or a count
-    of ports that matches no host.
+    host. An empty host means localhost. ValueError explains a port that is not a number or not a
+    port (1 to 65535), or a count of ports that matches no host.
     """
     names = [name.strip() or "localhost" for name in hosts.split(",")]
     numbers = [number.strip() for number in ports.split(",")]
@@ -637,9 +661,12 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     if len(numbers) != len(names):
         raise ValueError(t("db.ports_mismatch", value=ports, ports=len(numbers), hosts=len(names)))
     try:
-        return [(name, int(number)) for name, number in zip(names, numbers)]
+        ports_of_hosts = [int(number) for number in numbers]
     except ValueError:
         raise ValueError(t("db.not_a_number", name="PGPORT", value=ports)) from None
+    if any(not 1 <= port <= 65535 for port in ports_of_hosts):  # later pg8000 fails on it, and the hint blames PGHOST
+        raise ValueError(t("db.port_range", name="PGPORT", value=ports))
+    return list(zip(names, ports_of_hosts))
 
 
 def join_hosts(pairs: Sequence[tuple[str, Any]]) -> tuple[str, str]:

@@ -34,9 +34,9 @@ from .db import (
     Database,
     OverdueError,
     Settings,
-    deadline,
     overdue,
     split_hosts,
+    worker,
 )
 from .i18n import plural, t
 from .watched import WatchedFiles, folder_file, user_home
@@ -508,11 +508,11 @@ class Pool:
         with self._lock:
             database = self._pooled(target.name, env) or database
             self._open[target.name] = database
-            if deadline() is None:  # the call's own thread
+            if worker():  # a thread of a call over several stands, which keeps the connection until it ends
+                self._users.setdefault(target.name, set()).add(threading.current_thread())
+            else:  # the call's own thread, with a time budget (db_health) or without one
                 self.call.login = target
                 self.trim()
-            else:  # a thread of a call over several stands, which keeps the connection until it ends
-                self._users.setdefault(target.name, set()).add(threading.current_thread())
         return database
 
     def _pooled(self, name: str, env: Mapping[str, str]) -> Database | None:
