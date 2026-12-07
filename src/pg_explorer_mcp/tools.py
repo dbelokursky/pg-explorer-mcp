@@ -112,6 +112,71 @@ def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str
     return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
 
 
+def argument(key: str, *, type: str = "string", **text: Any) -> dict[str, Any]:
+    """A tool's argument: a string, described by the text argument.<key> with its placeholders filled from text.
+
+    type makes it another kind, as the boolean analyze of explain_query.
+
+    The name of the argument is the last word of the key: argument("table") says argument.table.
+    """
+    return {"type": type, "description": t(f"argument.{key}", **text)}
+
+
+def saved_query_tool(
+    saved: SavedQueries | None,
+    properties: dict[str, Any],
+    handle: Callable[[SavedQueries], Callable[[dict[str, Any]], Answer]],
+    *,
+    required: tuple[str, ...],
+) -> list[Tool]:
+    """run_saved_query when the group saved queries, nothing when it did not: a conditional tool is offered only then.
+
+    handle gets the queries the tool may call, which are there by now; the tool is built in one place for both modes.
+    """
+    if saved is None or not saved.queries:
+        return []
+    return [
+        Tool(
+            name="run_saved_query",
+            **tool_text("run_saved_query"),
+            properties=properties,
+            required=required,
+            handler=handle(saved),
+        )
+    ]
+
+
+def finish(tools: list[Tool], names: Sequence[str], *, budget: int, query_log: QueryLog, **extra: Any) -> list[Tool]:
+    """The tools the profile names, in the order they were built, each with the budget, the query log and the rest."""
+    present = [tool for tool in tools if tool.name in names]
+    return [replace(tool, budget=budget, query_log=query_log, **extra) for tool in present]
+
+
+def schema_of(value: Any, text: str | Callable[[], str] = "error.schema") -> str | None:
+    """The schema argument as every tool takes it: None when left out, else the name without spaces or quotes.
+
+    Anything else, a number or a list, is refused with the text, which says what omitting the argument does;
+    a callable text is called only then, for a message that costs a query.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t(text) if isinstance(text, str) else text())
+    return value.strip().strip('"') or None
+
+
+def database_of(value: Any) -> str | None:
+    """The database argument as the registry takes it: None when left out, else the name without spaces.
+
+    Not a string is refused, as a schema that is not one is (schema_of).
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t("error.database"))
+    return value.strip() or None
+
+
 def limit_property() -> dict[str, Any]:
     """The limit argument of sample_rows: from one row to the most the tool shows."""
     return {
@@ -428,12 +493,12 @@ def build_tools(
     # status names the tools this server offers: a profile's conditional tool counts only when configured.
     offered = offered_tools(names, saved)
     analyze = profile == "analyst"
-    table_argument = {"type": "string", "description": t("argument.table")}
-    schema_argument = {"type": "string", "description": t("argument.schema")}
-    query_argument = {"type": "string", "description": t("argument.query")}
-    explain_properties: dict[str, Any] = {"query": query_argument}
+    table = argument("table")
+    schema = argument("schema")
+    query = argument("query")
+    explain_properties: dict[str, Any] = {"query": query}
     if analyze:
-        explain_properties["analyze"] = {"type": "boolean", "description": t("argument.analyze")}
+        explain_properties["analyze"] = argument("analyze", type="boolean")
     tools = [
         Tool(
             name="status",
@@ -461,14 +526,14 @@ def build_tools(
         Tool(
             name="search_schema",
             **tool_text("search_schema"),
-            properties={"text": {"type": "string", "description": t("argument.text")}, "schema": schema_argument},
+            properties={"text": argument("text"), "schema": schema},
             required=("text",),
             handler=lambda args: search_schema(db, args.get("text"), args.get("schema"), glossary=glossary),
         ),
         Tool(
             name="describe_table",
             **tool_text("describe_table"),
-            properties={"table": table_argument, "schema": schema_argument},
+            properties={"table": table, "schema": schema},
             required=("table",),
             handler=lambda args: describe_table(db, args.get("table"), args.get("schema"), glossary=glossary),
         ),
@@ -476,7 +541,7 @@ def build_tools(
             name="schema_diagram",
             **tool_text("schema_diagram"),
             properties={
-                "schema": {"type": "string", "description": t("argument.schema_diagram")},
+                "schema": argument("schema_diagram"),
                 **diagram_properties(),
             },
             handler=lambda args: schema_diagram(
@@ -486,16 +551,16 @@ def build_tools(
         Tool(
             name="db_health",
             **tool_text("db_health"),
-            properties={"schema": schema_argument},
+            properties={"schema": schema},
             handler=lambda args: db_health(db, args.get("schema")),
         ),
         Tool(
             name="sample_rows",
             **tool_text("sample_rows"),
             properties={
-                "table": table_argument,
-                "schema": schema_argument,
-                "columns": {"type": "string", "description": t("argument.columns")},
+                "table": table,
+                "schema": schema,
+                "columns": argument("columns"),
                 "limit": limit_property(),
             },
             required=("table",),
@@ -513,26 +578,18 @@ def build_tools(
         Tool(
             name="run_select",
             **tool_text("run_select"),
-            properties={"query": query_argument},
+            properties={"query": query},
             required=("query",),
             handler=lambda args: run_select(db, args.get("query")),
         ),
-        *(
-            []
-            if saved is None or not saved.queries
-            else [
-                Tool(
-                    name="run_saved_query",
-                    **tool_text("run_saved_query"),
-                    properties={"name": {"type": "string", "description": t("argument.saved_query")}},
-                    required=("name",),
-                    handler=lambda args: run_saved_query(db, saved, args.get("name")),
-                )
-            ]
+        *saved_query_tool(
+            saved,
+            {"name": argument("saved_query")},
+            lambda queries: lambda args: run_saved_query(db, queries, args.get("name")),
+            required=("name",),
         ),
     ]
-    present = [tool for tool in tools if tool.name in names]
-    return [replace(tool, budget=budget, query_log=query_log) for tool in present]
+    return finish(tools, names, budget=budget, query_log=query_log)
 
 
 def glossary_and_queries_warnings(glossary: Glossary | None, saved: SavedQueries | None) -> list[str]:
@@ -596,33 +653,30 @@ def status_tail(
         t("status.profile", profile=profile, tools=", ".join(names)),
         t("status.language", language=current()),
         query_log.describe(),
-        *glossary_lines(glossary),
-        *queries_lines(saved),
-    ]
-
-
-def glossary_lines(glossary: Glossary | None) -> list[str]:
-    """What the glossary holds and where, when it holds anything."""
-    if glossary is None or not glossary.entries:
-        return []
-    return [
-        t(
+        *catalog_lines(
             "status.glossary",
-            entries=plural("glossary.entries", len(glossary.entries)),
-            path=", ".join(str(path) for path in glossary.paths),
-        )
+            glossary.entries if glossary is not None else (),
+            "glossary.entries",
+            glossary.paths if glossary is not None else (),
+        ),
+        *catalog_lines(
+            "status.queries",
+            saved.queries if saved is not None else (),
+            "queries.entries",
+            saved.paths if saved is not None else (),
+        ),
     ]
 
 
-def queries_lines(saved: SavedQueries | None) -> list[str]:
-    """What the saved queries are and where, when there are any."""
-    if saved is None or not saved.queries:
+def catalog_lines(key: str, entries: Sequence[Any], plural_key: str, paths: Sequence[Any]) -> list[str]:
+    """What a catalog holds and where, when it holds anything; the glossary and the queries differ in texts only."""
+    if not entries:
         return []
     return [
         t(
-            "status.queries",
-            entries=plural("queries.entries", len(saved.queries)),
-            path=", ".join(str(path) for path in saved.paths),
+            key,
+            entries=plural(plural_key, len(entries)),
+            path=", ".join(str(path) for path in paths),
         )
     ]
 
@@ -645,6 +699,35 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
     ]
 
 
+def status_frame(
+    install_dir: str,
+    *,
+    name: str,
+    profile: str,
+    names: Sequence[str],
+    query_log: QueryLog,
+    glossary: Glossary | None,
+    saved: SavedQueries | None,
+    lead: Sequence[str],
+    about: Sequence[str],
+    complained: Sequence[str],
+) -> list[str]:
+    """The frame of both statuses: the head, what is asked about (lead), the passwords (about), the tail, the warnings.
+
+    Each complaint becomes a warning line; the glossary's and the saved queries' own warnings join them there.
+    Their files are re-read before the tail counts them, so the count and the warnings speak of one state of
+    the files: status used to count the entries read at start-up and warn about a line of the file as it was now.
+    """
+    complained = (*complained, *glossary_and_queries_warnings(glossary, saved))
+    return [
+        *status_head(install_dir, name=name),
+        *lead,
+        *about,
+        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
+        *(t("status.warning", warning=warning) for warning in complained),
+    ]
+
+
 def status(
     db: Database,
     install_dir: str,
@@ -660,14 +743,18 @@ def status(
 ) -> list[str]:
     """The status answer: server, target, profile, language, limits and warnings."""
     about, password_warnings = password_lines(db)
-    lines = [
-        *status_head(install_dir, name=name),
-        t("status.target", target=db.describe_target()),
-        *about,
-        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
-    ]
-    complained = (*warnings, *password_warnings, *glossary_and_queries_warnings(glossary, saved))
-    lines.extend(t("status.warning", warning=warning) for warning in complained)
+    lines = status_frame(
+        install_dir,
+        name=name,
+        profile=profile,
+        names=names,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+        lead=[t("status.target", target=db.describe_target())],
+        about=about,
+        complained=(*warnings, *password_warnings),
+    )
     try:
         info = db.server_info()
     except DatabaseUnavailableError as exc:
@@ -681,9 +768,7 @@ def list_tables(
     db: Database, schema: Any | None, schemas: Sequence[str] | None = None, glossary: Glossary | None = None
 ) -> list[str]:
     """Readable tables, or with schemas (on a stand) the tables of those schemas."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    schema = schema.strip().strip('"') if schema else None
+    schema = schema_of(schema)
     if glossary is not None:
         glossary.refresh()  # an edited glossary shows up without a restart, as the stands registry does
     if schemas is None:
@@ -719,14 +804,13 @@ def search_schema(
     """Matches of text; on a stand, schemas keeps to the registry's, and limit shares the matches among stands."""
     if not isinstance(text, str) or not text.strip():
         raise ToolError(t("error.text"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
+    schema = schema_of(schema, "error.schema_search")
     fragment = text.strip()
     if glossary is not None:
         glossary.refresh()
     params: dict[str, Any] = {
         "patterns": _like_patterns(fragment),
-        "schema": schema.strip().strip('"') if schema else None,
+        "schema": schema,
         "limit": limit + 1,
     }
     if schemas is None:
@@ -897,13 +981,17 @@ def schema_diagram(
         else:
             what = t("diagram.of_table_alone", table=name)
     else:
-        if not isinstance(schema, str) or not schema.strip():
-            raise ToolError(t("diagram.need_schema", visible=_visible_schemas(db)))
-        name = schema.strip().strip('"')
-        model = diagram.of_schema(db, name)
+
+        def need_schema() -> str:
+            return t("diagram.need_schema", visible=_visible_schemas(db))
+
+        wanted = schema_of(schema, need_schema)
+        if wanted is None:
+            raise ToolError(need_schema())
+        model = diagram.of_schema(db, wanted)
         if not model.tables:
-            raise ToolError(_closed_schema(db, name))
-        what = t("diagram.of_schema", schema=name)
+            raise ToolError(_closed_schema(db, wanted))
+        what = t("diagram.of_schema", schema=wanted)
     tables = plural("diagram.tables", len(model.tables))
     relationships = plural("diagram.relationships", len(model.foreign_keys))
     summary = t("diagram.summary", what=what, tables=tables, relationships=relationships)
@@ -932,9 +1020,7 @@ def _visible_schemas(db: Database) -> str:
 
 def db_health(db: Database, schema: Any = None, schemas: Sequence[str] | None = None) -> list[str]:
     """The database's health, as health.report gathers it; the schema narrows the reading."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    return health.report(db, schema.strip().strip('"') if schema else None, schemas)
+    return health.report(db, schema_of(schema), schemas)
 
 
 def explain_query(db: Database, query: Any, analyze: Any, schemas: Sequence[str] | None = None) -> list[str]:
@@ -1094,10 +1180,8 @@ def split_name(table: Any, schema: Any) -> tuple[str, str | None]:
     """
     if not isinstance(table, str) or not table.strip():
         raise ToolError(t("error.table"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
     whole = table.strip()
-    given = schema.strip().strip('"') if schema else None
+    given = schema_of(schema, "error.schema_search")
     carried, bare = split_qualified(whole)
     if carried is not None and (given is None or carried.strip().strip('"').lower() == given.lower()):
         return bare.strip().strip('"'), carried.strip().strip('"') if given is None else given

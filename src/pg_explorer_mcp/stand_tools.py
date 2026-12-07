@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 from . import health
 from .budget import DEFAULT_BUDGET, Keep
@@ -52,12 +52,14 @@ from .tools import (
     Answer,
     Tool,
     ToolError,
+    argument,
     connected_lines,
+    database_of,
     db_health,
     describe_table,
     diagram_properties,
     explain_query,
-    glossary_and_queries_warnings,
+    finish,
     limit_property,
     list_tables,
     offered_tools,
@@ -66,15 +68,18 @@ from .tools import (
     run_saved_query,
     run_select,
     sample_rows,
+    saved_query_tool,
     schema_diagram,
+    schema_of,
     search_schema,
     split_name,
     split_qualified,
-    status_head,
-    status_tail,
+    status_frame,
     store_lines,
     tool_text,
 )
+
+T = TypeVar("T")
 
 # The tools only a server with stands has, and the single-database tool each one follows.
 STAND_ONLY_TOOLS = {"list_schemas": "status", "compare_schema": "describe_table"}
@@ -125,22 +130,21 @@ def build_stand_tools(
     offered = offered_tools(names, saved)
     analyze = profile == "analyst"
     query_log = query_log or QueryLog(None)
-    stand = {"type": "string", "description": t("argument.stand", stands=_stands_named(pool.registry))}
-    stands = {"type": "string", "description": t("argument.stands", limit=MAX_STANDS_PER_CALL)}
-    database = {"type": "string", "description": t("argument.database")}
-    data_schema = {"type": "string", "description": t("argument.schema_data")}
-    any_schema = {"type": "string", "description": t("argument.schema_stand")}
-    table = {"type": "string", "description": t("argument.table")}
-    query = {"type": "string", "description": t("argument.query")}
-    saved_name = {"type": "string", "description": t("argument.saved_query")}
+    stand = argument("stand", stands=_stands_named(pool.registry))
+    stands = argument("stands", limit=MAX_STANDS_PER_CALL)
+    database = argument("database")
+    data_schema = argument("schema_data")
+    any_schema = argument("schema_stand")
+    table = argument("table")
+    query = argument("query")
     explain_properties: dict[str, Any] = {"stand": stand, "schema": data_schema, "database": database, "query": query}
     if analyze:
-        explain_properties["analyze"] = {"type": "boolean", "description": t("argument.analyze")}
+        explain_properties["analyze"] = argument("analyze", type="boolean")
     tools = [
         Tool(
             name="status",
             **tool_text("status", stands_note=True),
-            properties={"stand": {"type": "string", "description": t("argument.stand_status")}},
+            properties={"stand": argument("stand_status")},
             handler=lambda args: stand_status(
                 pool,
                 install_dir,
@@ -175,7 +179,7 @@ def build_stand_tools(
             properties={
                 "stand": stand,
                 "stands": stands,
-                "text": {"type": "string", "description": t("argument.text")},
+                "text": argument("text"),
                 "schema": any_schema,
                 "database": database,
             },
@@ -193,10 +197,10 @@ def build_stand_tools(
             name="compare_schema",
             **tool_text("compare_schema"),
             properties={
-                "stand_a": {"type": "string", "description": t("argument.stand_a")},
-                "stand_b": {"type": "string", "description": t("argument.stand_b")},
-                "stands": {"type": "string", "description": t("argument.stands_compare", limit=MAX_STANDS_PER_CALL)},
-                "schema": {"type": "string", "description": t("argument.schema_compare")},
+                "stand_a": argument("stand_a"),
+                "stand_b": argument("stand_b"),
+                "stands": argument("stands_compare", limit=MAX_STANDS_PER_CALL),
+                "schema": argument("schema_compare"),
                 "database": database,
             },
             required=("stand_a", "schema"),
@@ -207,7 +211,7 @@ def build_stand_tools(
             **tool_text("schema_diagram"),
             properties={
                 "stand": stand,
-                "schema": {"type": "string", "description": t("argument.schema_diagram_stand")},
+                "schema": argument("schema_diagram_stand"),
                 "database": database,
                 **diagram_properties(),
             },
@@ -229,7 +233,7 @@ def build_stand_tools(
                 "table": table,
                 "schema": any_schema,
                 "database": database,
-                "columns": {"type": "string", "description": t("argument.columns")},
+                "columns": argument("columns"),
                 "limit": limit_property(),
             },
             required=("stand", "table"),
@@ -249,31 +253,20 @@ def build_stand_tools(
             required=("schema", "query"),
             handler=lambda args: stand_run(pool, args),
         ),
-        *(
-            []
-            if saved is None or not saved.queries
-            else [
-                Tool(
-                    name="run_saved_query",
-                    **tool_text("run_saved_query"),
-                    properties={"stand": stand, "schema": data_schema, "database": database, "name": saved_name},
-                    required=("schema", "name"),
-                    handler=lambda args: stand_run_saved(pool, args, saved),
-                )
-            ]
+        *saved_query_tool(
+            saved,
+            {"stand": stand, "schema": data_schema, "database": database, "name": argument("saved_query")},
+            lambda queries: lambda args: stand_run_saved(pool, args, queries),
+            required=("schema", "name"),  # on a stand the data is read in the schema named
         ),
     ]
-    present = [tool for tool in tools if tool.name in names]
-    return [
-        replace(
-            tool,
-            handler=_fresh(pool, tool.handler),
-            budget=budget,
-            query_log=query_log,
-            missing_hint=lambda args, missing: _schema_left_out(pool, args, missing),
-        )
-        for tool in present
-    ]
+    return finish(
+        [replace(tool, handler=_fresh(pool, tool.handler)) for tool in tools],
+        names,
+        budget=budget,
+        query_log=query_log,
+        missing_hint=lambda args, missing: _schema_left_out(pool, args, missing),
+    )
 
 
 def _schema_left_out(pool: Pool, args: Arguments, missing: Sequence[str]) -> str | None:
@@ -303,13 +296,32 @@ def _stands_named(registry: Registry) -> str:
     return t("stands.more_stands", names=", ".join(entries[:STANDS_DESCRIBED]), count=len(registry.stands()))
 
 
+def _read(args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments with schema and database as the registry takes them: None when left out, else the name.
+
+    A number where a name should be is refused here, once for every tool of a stand, the way the single-database
+    tools refuse it (schema_of, database_of): the registry used to take such a schema for one left out and ask
+    for it, and such a database for none and read every database.
+    """
+    read = dict(args)
+    if "schema" in read:
+        read["schema"] = schema_of(read["schema"])
+    if "database" in read:
+        read["database"] = database_of(read["database"])
+    return read
+
+
 def _fresh(pool: Pool, handler: Callable[[dict[str, Any]], Answer]) -> Callable[[dict[str, Any]], Answer]:
-    """The handler, run with the pool forgetting the previous call's login: the query log names this call's."""
+    """The handler, run with the pool forgetting the previous call's login and with the arguments read.
+
+    The query log names this call's login, then, not the previous call's; _read refuses a schema or a database
+    that is not a name, once for every tool.
+    """
 
     def run(args: dict[str, Any]) -> Answer:
         pool.forget()
         pool.refresh()
-        return handler(args)
+        return handler(_read(args))
 
     return run
 
@@ -332,16 +344,24 @@ def stand_status(
     registry = pool.registry
     stands = registry.stands()
     about, store_warnings = store_lines(pool.passwords, off=pool.passwords_off)
-    lines = [
-        *status_head(install_dir, name=name),
-        # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
-        Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
-        t("status.registry", files=", ".join(registry.files) or t("error.none")),
-        *about,
-        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
-    ]
-    complained = (*warnings, *store_warnings, *glossary_and_queries_warnings(glossary, saved))
-    lines.extend(t("status.warning", warning=warning) for warning in (*complained, *registry_warnings(registry)))
+    lines = status_frame(
+        install_dir,
+        name=name,
+        profile=profile,
+        names=names,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+        lead=[
+            # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
+            Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
+            t("status.registry", files=", ".join(registry.files) or t("error.none")),
+        ],
+        about=about,
+        complained=(*warnings, *store_warnings),
+    )
+    # The registry's own problems come last.
+    lines.extend(t("status.warning", warning=warning) for warning in registry_warnings(registry))
     if not isinstance(stand, str) or not stand.strip():
         lines.append(
             t(
@@ -427,11 +447,46 @@ def _readable_schemas(pool: Pool, sections: Sequence[Target], down: Down) -> str
         return str(exc)
 
 
+def outcome_of(exc: Exception) -> str:
+    """How a stand's failure counts in the query log: UNAVAILABLE for a database that cannot be reached, ERROR else."""
+    return UNAVAILABLE if isinstance(exc, DatabaseUnavailableError) else ERROR
+
+
+def failure(pool: Pool, stand: str, label: str | None, exc: Exception) -> list[str]:
+    """A stand that failed in a call over several stands: its outcome noted for the query log, and its two lines.
+
+    The first line is the label, and the second says why under it. The label is the target's once the arguments
+    named one, and the stand's own name when the registry itself refused them. Whatever the exception, it is
+    the stand's line, never a lost stand.
+    """
+    pool.note(stand, outcome_of(exc))
+    return [label or stand, f"  {exc}"]
+
+
+def labelled(target: Target, run: Callable[[], T]) -> T:
+    """Run on the target's connection; a failure names the stand, the database and the schema before its reason.
+
+    Tool.call flattens an exception into its text. Alone, «Nothing accepts connections at 127.0.0.1:1» left
+    the model to guess which stand, database and schema the server had picked from the registry itself.
+    The exception keeps its type, so the query log's outcome is the same as before; compare.read_structure
+    does the same for a schema read on two stands.
+    """
+    try:
+        return run()
+    except DatabaseUnavailableError as exc:
+        raise DatabaseUnavailableError(f"{target.label}: {exc}", host_down=exc.host_down) from exc
+    except QueryFailedError as exc:
+        raise QueryFailedError(f"{target.label}: {exc}", exc.code, exc.server_message) from exc
+    except ToolError as exc:
+        raise ToolError(f"{target.label}: {exc}") from exc
+
+
 def stand_list_tables(pool: Pool, args: Arguments, glossary: Glossary | None = None) -> list[str]:
     """The stand's tables: one schema with its login, or every database from the catalog."""
     target = _optional_target(pool, args)
     if target is not None:
-        return [target.label, *list_tables(pool.database(target), target.schema, glossary=glossary)]
+        tables = labelled(target, lambda: list_tables(pool.database(target), target.schema, glossary=glossary))
+        return [target.label, *tables]
     stand = pool.registry.stand(args.get("stand"))
     return _each_database(
         pool, stand, args.get("database"), lambda db, schemas: list_tables(db, None, schemas, glossary)
@@ -448,7 +503,8 @@ def stand_search(pool: Pool, args: Arguments, glossary: Glossary | None = None) 
         return _search_stands(pool, stands, args, text, glossary)
     target = _optional_target(pool, args)
     if target is not None:
-        return [target.label, *search_schema(pool.database(target), text, target.schema, glossary=glossary)]
+        found = labelled(target, lambda: search_schema(pool.database(target), text, target.schema, glossary=glossary))
+        return [target.label, *found]
     stand = pool.registry.stand(args.get("stand"))
     return _each_database(
         pool, stand, args.get("database"), lambda db, schemas: search_schema(db, text, None, schemas, glossary=glossary)
@@ -460,7 +516,7 @@ def _search_stands(
 ) -> list[str]:
     """search_schema on every stand at once: one schema with its login, or every schema from the catalog."""
     limit = _share(SEARCH_LIMIT, len(stands))
-    if args.get("schema") in (None, ""):
+    if args.get("schema") is None:
 
         def catalog(db: Database, schemas: list[str] | None) -> list[str]:
             return search_schema(db, text, None, schemas, limit, glossary=glossary)
@@ -479,7 +535,8 @@ def _search_stands(
 def stand_describe(pool: Pool, args: Arguments, glossary: Glossary | None = None) -> list[str]:
     """A table of the stand, described under that schema's login."""
     target, table = _table_target(pool, args)
-    return [target.label, *describe_table(pool.database(target), table, target.schema, glossary)]
+    described = labelled(target, lambda: describe_table(pool.database(target), table, target.schema, glossary))
+    return [target.label, *described]
 
 
 def stand_compare(pool: Pool, args: Arguments) -> list[str]:
@@ -511,24 +568,16 @@ def _compare_many(pool: Pool, reference: Target, stands: Sequence[str], args: Ar
     counting = threading.Lock()  # the stands are read in threads, and each adds itself to one total
 
     def run(stand: str) -> list[str]:
+        label: str | None = None  # the stand's own name, until the registry has named its target
         try:
             target = pool.registry.target(stand, args.get("schema"), args.get("database"))
+            label = target.label
             structure = read_structure(pool, target)
-        except StandError as exc:
-            pool.note(stand, ERROR)
+        except (StandError, DatabaseUnavailableError, QueryFailedError, ToolError) as exc:
+            failed = failure(pool, stand, label, exc)
             with counting:
                 totals["skipped"] += 1
-            return [stand, f"  {exc}"]
-        except DatabaseUnavailableError as exc:
-            pool.note(stand, UNAVAILABLE)
-            with counting:
-                totals["skipped"] += 1
-            return [target.label, f"  {exc}"]
-        except (QueryFailedError, ToolError) as exc:
-            pool.note(stand, ERROR)
-            with counting:
-                totals["skipped"] += 1
-            return [target.label, f"  {exc}"]
+            return failed
         pool.note(stand, OK)
         with counting:
             return _compared(base, structure, totals, detailed=detailed)
@@ -558,10 +607,12 @@ def stand_diagram(pool: Pool, args: Arguments, budget: int) -> list[str]:
     """
     target = _required_target(pool, args)
     label = f"%% {target.label}"
-    db = pool.database(target)
     room = budget - len(label) - 1
-    lines = schema_diagram(db, target.schema, args.get("table"), args.get("depth"), args.get("columns"), budget=room)
-    return [label, *lines]
+
+    def draw(db: Database) -> list[str]:
+        return schema_diagram(db, target.schema, args.get("table"), args.get("depth"), args.get("columns"), budget=room)
+
+    return [label, *labelled(target, lambda: draw(pool.database(target)))]
 
 
 def stand_health(pool: Pool, args: Arguments) -> list[str]:
@@ -586,7 +637,10 @@ def stand_health(pool: Pool, args: Arguments) -> list[str]:
 def stand_sample(pool: Pool, args: Arguments) -> list[str]:
     """Rows of a table of the stand, under its label."""
     target, table = _table_target(pool, args)
-    rows = sample_rows(pool.database(target), table, target.schema, args.get("columns"), args.get("limit"))
+    rows = labelled(
+        target,
+        lambda: sample_rows(pool.database(target), table, target.schema, args.get("columns"), args.get("limit")),
+    )
     return [target.label, *rows]
 
 
@@ -594,7 +648,10 @@ def stand_explain(pool: Pool, args: Arguments, *, analyze: bool) -> list[str]:
     """The plan of a query on the stand, under its label."""
     target = _required_target(pool, args)
     analyzed = args.get("analyze") if analyze else None
-    plan = explain_query(pool.database(target), args.get("query"), analyzed, _database_schemas(pool, target))
+    plan = labelled(
+        target,
+        lambda: explain_query(pool.database(target), args.get("query"), analyzed, _database_schemas(pool, target)),
+    )
     return [target.label, *plan]
 
 
@@ -614,7 +671,10 @@ def stand_run(pool: Pool, args: Arguments) -> list[str]:
     stands = _many_stands(pool, args)
     if stands is None:
         target = _required_target(pool, args)
-        lines = run_select(pool.database(target), args.get("query"), schemas=_database_schemas(pool, target))
+        lines = labelled(
+            target,
+            lambda: run_select(pool.database(target), args.get("query"), schemas=_database_schemas(pool, target)),
+        )
         return [target.label, *lines, *_elsewhere(pool, target, lines)]
     query = args.get("query")
     check_read_only(query)  # a statement the policy refuses is refused once, before any stand is asked
@@ -731,8 +791,7 @@ def _ask_stands(
         except OverdueError:
             return  # the call answers without the stand, naming it among those that did not answer in time
         except Exception as exc:  # whatever stops a thread is the stand's line, not a lost stand
-            pool.note(stand, ERROR)
-            lines = [stand, f"  {exc}"]
+            lines = failure(pool, stand, None, exc)
         finally:
             pool.done()  # off its connections: one put away can be closed now
         if not overdue():
@@ -793,32 +852,24 @@ def _with_login(pool: Pool, stand: str, args: Arguments, run: Callable[[Target],
     try:
         target = pool.registry.target(stand, args.get("schema"), args.get("database"))
     except StandError as exc:
-        pool.note(stand, ERROR)
-        return [stand, f"  {exc}"]
+        return failure(pool, stand, None, exc)
     try:
         answer = run(target)
-    except DatabaseUnavailableError as exc:
-        pool.note(stand, UNAVAILABLE)
-        return [target.label, f"  {exc}"]
-    except (QueryFailedError, ToolError) as exc:
-        pool.note(stand, ERROR)
-        return [target.label, f"  {exc}"]
+    except (DatabaseUnavailableError, QueryFailedError, ToolError) as exc:
+        return failure(pool, stand, target.label, exc)
     pool.note(stand, OK)
     return [target.label, *answer]
 
 
-def _whole_stand(pool: Pool, stand: str, database: Any, run: Catalog) -> list[str]:
+def _whole_stand(pool: Pool, stand: str, database: str | None, run: Catalog) -> list[str]:
     """The catalog of the stand's databases, as for one stand; the outcome is the best any of its databases had."""
     seen: list[str] = []
 
     def noted(db: Database, schemas: list[str] | None) -> list[str]:
         try:
             answer = run(db, schemas)
-        except DatabaseUnavailableError:
-            seen.append(UNAVAILABLE)
-            raise
-        except (QueryFailedError, ToolError):
-            seen.append(ERROR)
+        except (DatabaseUnavailableError, QueryFailedError, ToolError) as exc:
+            seen.append(outcome_of(exc))
             raise
         seen.append(OK)
         return answer
@@ -826,8 +877,7 @@ def _whole_stand(pool: Pool, stand: str, database: Any, run: Catalog) -> list[st
     try:
         lines = _each_database(pool, stand, database, noted)
     except StandError as exc:
-        pool.note(stand, ERROR)
-        return [stand, f"  {exc}"]
+        return failure(pool, stand, None, exc)
     pool.note(stand, next((outcome for outcome in (OK, ERROR, UNAVAILABLE) if outcome in seen), UNAVAILABLE))
     return lines
 
@@ -835,9 +885,10 @@ def _whole_stand(pool: Pool, stand: str, database: Any, run: Catalog) -> list[st
 def _optional_target(pool: Pool, args: Arguments) -> Target | None:
     """The login of the schema the arguments name, or None for the whole stand."""
     stand = pool.registry.stand(args.get("stand"))
-    if args.get("schema") in (None, ""):
+    schema = args.get("schema")
+    if schema is None:
         return None
-    return pool.registry.target(stand, args.get("schema"), args.get("database"))
+    return pool.registry.target(stand, schema, args.get("database"))
 
 
 def _database_schemas(pool: Pool, target: Target) -> list[str] | None:
@@ -855,10 +906,10 @@ def _required_target(pool: Pool, args: Arguments) -> Target:
     return pool.registry.target(stand, args.get("schema"), args.get("database"))
 
 
-def _databases(pool: Pool, stand: str, database: Any) -> list[tuple[str, list[Target]]]:
+def _databases(pool: Pool, stand: str, database: str | None) -> list[tuple[str, list[Target]]]:
     groups = by_database(pool.registry.of_stand(stand))
-    if isinstance(database, str) and database.strip():
-        groups = [group for group in groups if group[0].lower() == database.strip().lower()]
+    if database is not None:
+        groups = [group for group in groups if group[0].lower() == database.lower()]
         if not groups:
             known = ", ".join(name for name, _ in by_database(pool.registry.of_stand(stand)))
             raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
@@ -918,7 +969,7 @@ def _attempt(
 
 
 def _each_database(
-    pool: Pool, stand: str, database: Any, run: Catalog, *, out_of_time: Sequence[str] = ()
+    pool: Pool, stand: str, database: str | None, run: Catalog, *, out_of_time: Sequence[str] = ()
 ) -> list[str]:
     """The lines of run on every database, in name order: one failing does not hide the others.
 
@@ -953,13 +1004,13 @@ def _table_target(pool: Pool, args: Arguments) -> tuple[Target, str]:
     if schema:
         return pool.registry.target(stand, schema, args.get("database")), table
     found: list[tuple[str, str]] = []
-    failure: DatabaseUnavailableError | None = None
+    unreachable: tuple[str, DatabaseUnavailableError] | None = None  # a database that could not be asked, with its name
     down: Down = {}
     for name, targets in _databases(pool, stand, args.get("database")):
         try:
             rows = _catalog(pool, targets, lambda db, schemas: _find(db, table, schemas), down)
         except DatabaseUnavailableError as exc:
-            failure = exc
+            unreachable = name, exc
             continue
         found.extend((name, schema_name) for schema_name in rows)
     if len(found) == 1:
@@ -968,8 +1019,10 @@ def _table_target(pool: Pool, args: Arguments) -> tuple[Target, str]:
     if found:
         options = ", ".join(f"{name}.{schema_name}.{table}" for name, schema_name in found)
         raise StandError(t("stands.table_in_several", name=table, stand=stand, options=options))
-    if failure is not None:
-        raise failure
+    if unreachable is not None:
+        # No database could be asked: the failure names the stand and the last database tried, as labelled does.
+        database, lost = unreachable
+        raise DatabaseUnavailableError(f"{stand} / {database}: {lost}", host_down=lost.host_down) from lost
     raise StandError(t("stands.table_not_found", name=table, stand=stand))
 
 

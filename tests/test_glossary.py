@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +13,7 @@ from pg_explorer_mcp import i18n
 from pg_explorer_mcp.db import Database
 from pg_explorer_mcp.glossary import Glossary, default_file
 from pg_explorer_mcp.tools import build_tools
-from tests.helpers import ROOT
+from tests.helpers import ROOT, by_name, write
 
 GLOSSARY = """\
 [table shop.orders]
@@ -118,3 +120,15 @@ class TestRefresh:
         path.unlink()
         path.mkdir()
         assert f"warning: The glossary {path} cannot be read" in tools["status"].call({})
+
+    def test_status_counts_the_entries_it_warns_about(self, tmp_path: Path) -> None:
+        """The count came from the file read at start-up and the warnings from the file as it was now."""
+        path = tmp_path / "glossary.conf"
+        found = glossary(path, "[term orders]\nen = Orders of the shop\n")
+        status = by_name(build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), glossary=found))["status"]
+        assert f"glossary: 1 entry from {path}" in status.call({}).splitlines()
+        write(path, "[term orders]\nen = Orders of the shop\n[term parcels]\nen = Parcels\njust words\n")
+        os.utime(path, (time.time() + 5, time.time() + 5))  # a change within the same tick still counts
+        lines = status.call({}).splitlines()
+        assert f"glossary: 2 entries from {path}" in lines
+        assert "warning: line 5 is neither [section] nor key=value" in lines

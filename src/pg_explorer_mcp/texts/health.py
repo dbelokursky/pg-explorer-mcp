@@ -12,6 +12,9 @@ EN: dict[str, str] = {
     "health.scope": (
         "Scope: permitted relations, schema={schema}; physical partition leaves separately, no parent totals."
     ),
+    "health.scope_schemas": (
+        "Scope: relations in schemas {schemas}; physical partition leaves separately, no parent totals."
+    ),
     "health.limits": (
         "Cumulative counters: object reset dates and observation windows may be unknown; uptime is not their "
         "age. track_counts=off makes usage conclusions unreliable. Replica activity is local. NULL means "
@@ -54,6 +57,9 @@ RU: dict[str, str] = {
     ),
     "health.scope": (
         "Область: разрешённые объекты, схема={schema}; физические партиции отдельно, без итогов по родителям."
+    ),
+    "health.scope_schemas": (
+        "Область: объекты в схемах {schemas}; физические партиции отдельно, без итогов по родителям."
     ),
     "health.limits": (
         "Счётчики накопительные: даты сброса объектов и период наблюдения могут быть неизвестны; uptime не "

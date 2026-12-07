@@ -22,8 +22,10 @@ from pg_explorer_mcp import compare, db, health, stand_tools
 from pg_explorer_mcp.db import (
     Database,
     DatabaseUnavailableError,
+    QueryFailedError,
     time_budget,
 )
+from pg_explorer_mcp.glossary import Glossary
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.querylog import QueryLog
 from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS, STAND_PROFILES, build_stand_tools
@@ -31,6 +33,7 @@ from pg_explorer_mcp.stands import (
     Call,
     Pool,
     Registry,
+    StandError,
 )
 from pg_explorer_mcp.tools import ALL_SCHEMAS_SQL, PROFILES, Tool, ToolError, build_tools
 from tests.helpers import ROOT, STANDS_ON, by_name, loaded, rpc, sections, write
@@ -238,6 +241,20 @@ class TestOfflineTools:
         write(file, "[one]\nquery = SELECT 1\n[oops]\nquery = DELETE FROM orders\n")
         assert "warning: Query oops was left out:" in tools["status"].call({})
 
+    def test_the_stand_status_counts_the_entries_it_warns_about(self, pool: Pool, tmp_path: Path) -> None:
+        """The same frame as the single database's status: the glossary is re-read before it is counted."""
+        path = write(tmp_path / "glossary.conf", "[term orders]\nen = Orders of the shop\n")
+        found = Glossary.from_env({"PG_EXPLORER_MCP_GLOSSARY_FILE": str(path)})
+        status = by_name(build_stand_tools(pool, str(ROOT), glossary=found))["status"]
+        assert f"glossary: 1 entry from {path}" in status.call({}).splitlines()
+        write(path, "[term orders]\nen = Orders of the shop\n[term parcels]\nen = Parcels\njust words\n")
+        lines = status.call({}).splitlines()
+        assert f"glossary: 2 entries from {path}" in lines
+        assert "warning: line 5 is neither [section] nor key=value" in lines
+        assert lines.index("warning: line 5 is neither [section] nor key=value") > lines.index(
+            f"glossary: 2 entries from {path}"
+        )
+
     def test_the_schema_profile_in_full(self) -> None:
         assert STAND_PROFILES["schema"] == (
             "status",
@@ -274,6 +291,33 @@ class TestOfflineTools:
         assert "analyze" in analyst["explain_query"].properties
         assert "analyze" not in tools["explain_query"].properties
         assert "stand" not in tools["describe_table"].description  # the rule is in the instructions, once
+
+    def test_the_stand_arguments_are_listed_as_they_were(self, pool: Pool, tools: dict[str, Tool]) -> None:
+        """Both builders build their arguments with argument() now: a stand's argument keeps its own text."""
+        analyst = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        assert analyst["explain_query"].describe()["inputSchema"]["properties"]["analyze"] == {
+            "type": "boolean",
+            "description": "Run the query for real timings.",
+        }
+        assert tools["list_tables"].describe()["inputSchema"]["properties"] == {
+            "stand": {"type": "string", "description": "One of the stands: dev1–dev2, ift1."},
+            "schema": {"type": "string", "description": "One schema; omit for the whole stand."},
+            "database": {"type": "string", "description": "Only when the schema is in several databases."},
+        }
+        assert analyst["run_select"].describe()["inputSchema"]["properties"]["schema"]["description"] == (
+            "Schema whose login runs the query; names resolve in it."
+        )
+
+    def test_a_saved_query_on_a_stand_is_listed_with_its_schema(self, pool: Pool, tmp_path: Path) -> None:
+        """One builder for both modes; on a stand the schema is required, since it is the one the data is read in."""
+        file = write(tmp_path / "queries.conf", "[one]\nquery = SELECT 1\n")
+        saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(file)})
+        tool = by_name(build_stand_tools(pool, str(ROOT), profile="analyst", saved=saved))["run_saved_query"]
+        schema = tool.describe()["inputSchema"]
+        assert (schema["required"], list(schema["properties"])) == (
+            ["schema", "name"],
+            ["stand", "schema", "database", "name"],
+        )
 
     def test_status_without_a_stand_lists_the_stands_and_connects_nowhere(
         self, pool: Pool, tools: dict[str, Tool]
@@ -448,6 +492,132 @@ class TestOfflineTools:
         with pytest.raises(ToolError) as caught:
             tools["describe_table"].call({"stand": "dev2", "table": "invoices"})
         assert "No table or view" not in str(caught.value)
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("list_tables", {}),
+            ("search_schema", {"text": "parcel"}),
+            ("describe_table", {"table": "parcels"}),
+            ("sample_rows", {"table": "parcels"}),
+            ("schema_diagram", {}),
+            ("explain_query", {"query": "SELECT 1"}),
+            ("run_select", {"query": "SELECT 1"}),
+        ],
+    )
+    def test_a_failure_on_one_stand_names_the_stand_the_database_and_the_schema(
+        self, pool: Pool, tool: str, arguments: dict[str, Any]
+    ) -> None:
+        """Tool.call flattens the exception into its text: the answer said only why, not where the server had connected.
+
+        db_health is not here: its report says a database is unavailable in its own lines, under the label.
+        """
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call({"stand": "dev1", "schema": "shipping", "database": "orders", **arguments})
+        assert str(caught.value).startswith("dev1 / orders / shipping: Nothing accepts connections at 127.0.0.1:")
+
+    def test_a_table_no_database_could_be_looked_for_names_the_stand_and_the_database(
+        self, tools: dict[str, Tool]
+    ) -> None:
+        """Without schema the server asks database after database: the failure names the stand and the last of them."""
+        with pytest.raises(ToolError) as caught:
+            tools["describe_table"].call({"stand": "dev1", "table": "parcels"})
+        assert str(caught.value).startswith("dev1 / orders: Nothing accepts connections at 127.0.0.1:")
+
+    LIST_ALL = "schema must be a string with the name of a schema; omit it to list all schemas"
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments", "message"),
+        [
+            ("list_tables", {"stand": "dev1", "schema": 5}, LIST_ALL),
+            ("describe_table", {"stand": "dev1", "table": "parcels", "schema": 5}, LIST_ALL),
+            ("explain_query", {"stand": "dev1", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("run_select", {"stand": "dev1", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("run_select", {"stands": "dev*", "schema": 5, "query": "SELECT 1"}, LIST_ALL),
+            ("compare_schema", {"stand_a": "dev1", "stand_b": "dev2", "schema": 5}, LIST_ALL),
+        ],
+    )
+    def test_a_schema_that_is_not_a_string_is_refused_as_one_database_refuses_it(
+        self, pool: Pool, tool: str, arguments: dict[str, Any], message: str
+    ) -> None:
+        """The registry took such a schema for one left out and asked for it, as if the model had passed nothing."""
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call(arguments)
+        assert str(caught.value) == message
+        assert (pool.open_count(), pool.outcomes) == (0, {})  # refused before any stand was asked
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("list_tables", {"stand": "dev1", "database": 5}),
+            ("run_select", {"stand": "dev1", "schema": "billing", "database": 5, "query": "SELECT 1"}),
+            ("run_select", {"stands": "dev*", "schema": "billing", "database": 5, "query": "SELECT 1"}),
+        ],
+    )
+    def test_a_database_that_is_not_a_string_is_refused(self, pool: Pool, tool: str, arguments: dict[str, Any]) -> None:
+        """list_tables silently listed every database, and run_select asked to pass database although it was passed."""
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst"))
+        with pytest.raises(ToolError) as caught:
+            tools[tool].call(arguments)
+        assert str(caught.value) == (
+            "database must be a string with the name of a database; omit it when the schema is in one"
+        )
+        assert (pool.open_count(), pool.outcomes) == (0, {})
+
+    def test_a_named_failure_keeps_its_outcome_in_the_query_log(
+        self, pool: Pool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        log = tmp_path / "queries.jsonl"
+        tools = by_name(build_stand_tools(pool, str(ROOT), profile="analyst", query_log=QueryLog(str(log), pool)))
+        arguments = {"stand": "dev1", "schema": "shipping", "database": "orders"}
+        with pytest.raises(ToolError, match=r"^dev1 / orders / shipping: Nothing accepts connections"):
+            tools["run_select"].call({**arguments, "query": "SELECT 1"})
+
+        def query(self: Database, sql: str, **params: Any) -> list[tuple[Any, ...]]:  # noqa: ARG001
+            raise QueryFailedError("canceling statement due to statement timeout (SQLSTATE 57014)")
+
+        monkeypatch.setattr(Database, "query", query)
+        with pytest.raises(ToolError, match=r"^dev1 / orders / shipping: canceling statement due to statement timeout"):
+            tools["describe_table"].call({**arguments, "table": "parcels"})
+        unreachable, failed = (json.loads(line) for line in log.read_text(encoding="utf-8").splitlines())
+        assert [
+            (entry["outcome"], entry["stand"], entry["schema"], "stands" in entry) for entry in (unreachable, failed)
+        ] == [
+            ("unavailable", "dev1", "shipping", False),
+            ("error", "dev1", "shipping", False),
+        ]
+        assert failed["message"].startswith("dev1 / orders / shipping: canceling statement")
+
+    def test_a_failure_is_two_lines_and_an_outcome(self, pool: Pool) -> None:
+        """One rule for every tool that asks several stands: the label and why under it, and how it counts."""
+        assert stand_tools.failure(pool, "dev1", "dev1 / orders / billing", StandError("no schema")) == [
+            "dev1 / orders / billing",
+            "  no schema",
+        ]
+        assert stand_tools.failure(pool, "dev2", None, DatabaseUnavailableError("down", host_down=True)) == [
+            "dev2",
+            "  down",
+        ]
+        assert stand_tools.failure(pool, "ift1", "ift1 / orders / billing", RuntimeError("a bug")) == [
+            "ift1 / orders / billing",
+            "  a bug",
+        ]
+        assert pool.outcomes == {"dev1": "error", "dev2": "unavailable", "ift1": "error"}
+
+    def test_a_database_whose_catalog_fails_is_a_line_under_its_label_and_an_error(
+        self, pool: Pool, tools: dict[str, Tool], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def query(self: Database, sql: str, **params: Any) -> list[tuple[Any, ...]]:  # noqa: ARG001
+            raise QueryFailedError("canceling statement due to statement timeout (SQLSTATE 57014)")
+
+        monkeypatch.setattr(Database, "query", query)
+        assert tools["search_schema"].call({"stands": "dev2", "text": "order"}).splitlines() == [
+            "dev2 / orders",
+            "  canceling statement due to statement timeout (SQLSTATE 57014)",
+        ]
+        assert pool.outcomes == {"dev2": "error"}
 
     def test_a_schema_in_the_table_name_picks_the_login(self, pool: Pool, tools: dict[str, Tool]) -> None:
         with pytest.raises(ToolError):

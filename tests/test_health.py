@@ -60,12 +60,35 @@ def test_interruption_keeps_partial_evidence_and_marks_remaining_checks(failure:
     assert database_module.deadline() is None
 
 
-@pytest.mark.parametrize("schema", [123, [], " "])
+@pytest.mark.parametrize("schema", [123, []])
 def test_invalid_schema_does_not_connect(schema: Any) -> None:
     db = Evidence()
     with pytest.raises(ToolError):
         db_health(db, schema)
     assert not db.calls
+
+
+def test_a_blank_schema_is_one_left_out() -> None:
+    """A model sends "" or " " for an argument it means to leave out: the tools take it so, as Tool.call does."""
+    assert db_health(Evidence(), " ") == db_health(Evidence())
+
+
+def test_the_scope_line_names_the_schemas_of_the_registry() -> None:
+    """stand_health keeps a database with a login per schema to the registry's schemas; the line said schema=*."""
+
+    def scope(*args: Any) -> str:
+        return "\n".join(db_health(Evidence(), *args))
+
+    line = "Scope: relations in schemas shop, billing; physical partition leaves separately, no parent totals."
+    assert line in scope(None, ["shop", "billing"])
+    many = [f"s{number:02}" for number in range(20)]
+    assert (
+        "Scope: relations in schemas s00, s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14 "
+        "and more, 20 in all: list_schemas shows them; physical partition leaves separately, no parent totals."
+    ) in scope(None, many)
+    # A schema named narrows further, and the line names it; without the registry's schemas the login's grants decide.
+    assert "Scope: permitted relations, schema=shop;" in scope("shop", ["shop", "billing"])
+    assert "Scope: permitted relations, schema=*;" in scope()
 
 
 def test_unknown_sqlstate_and_russian_report(russian: None) -> None:  # noqa: ARG001

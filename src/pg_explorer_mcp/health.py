@@ -12,6 +12,7 @@ from typing import Any
 
 from .db import Database, DatabaseUnavailableError, OverdueError, QueryFailedError, time_budget
 from .i18n import t
+from .stands import listed
 
 LISTED = 5
 TIME_BUDGET_S = 15
@@ -149,7 +150,12 @@ SECTIONS = (
 
 def report(db: Database, schema: str | None, schemas: Sequence[str] | None) -> list[str]:
     """Return partial evidence even if a section is denied or exceeds the remaining query budget."""
-    lines = [t("health.intro"), t("health.scope", schema=schema or "*"), t("health.limits")]
+    if schema is None and schemas is not None:
+        # A stand keeps to the registry's schemas instead of the login's grants: said so, where it said schema=*.
+        scope = t("health.scope_schemas", schemas=listed(schemas))
+    else:
+        scope = t("health.scope", schema=schema or "*")
+    lines = [t("health.intro"), scope, t("health.limits")]
     checks = {title.removeprefix("health."): "not_completed" for title, _sql in SECTIONS}
     with time_budget(TIME_BUDGET_S):
         for title, sql in SECTIONS:
