@@ -490,27 +490,34 @@ class Pool:
         A connection is made outside the lock: making one reads the password store, which may be slow
         to answer (a keyring waiting to be unlocked). It delays its own stand alone, then, and neither
         the stands asked with it nor the end of their call. Two threads may so each make the connection
-        of a stand: the pool keeps one, and both take it.
+        of a stand: the pool keeps one, and both take it. The section is read again under the second
+        lock: a thread that held it as it was takes the connection of the section as the registry holds
+        it by then, as everyone does, and puts away nothing that was made from it.
         """
         if overdue():
             raise OverdueError
         with self._lock:
-            target = self._named.get(target.name, target)
-            env = target.env(self._env)
+            held, env = self._section(target)
             entry = self._pooled(target.name, env)
             database = entry.database if entry else None
         if database is None:
             database = Database(env, counters=self._counters)
         with self._lock:
+            held, env = self._section(target)
             entry = self._pooled(target.name, env)
             if entry is None:
                 entry = self._open[target.name] = Entry(database)
             if worker():  # a thread of a call over several stands, which keeps the connection until it ends
                 entry.users.add(threading.current_thread())
             else:  # the call's own thread, with a time budget (db_health) or without one
-                self.call.login = target
+                self.call.login = held
                 self.trim()
         return entry.database
+
+    def _section(self, target: Target) -> tuple[Target, dict[str, str]]:
+        """Under the lock: the section as the registry holds it now, by the target's name, and its PG* variables."""
+        held = self._named.get(target.name, target)
+        return held, held.env(self._env)
 
     def _pooled(self, name: str, env: Mapping[str, str]) -> Entry | None:
         """Under the lock: the section's connection, made the most recently used, when it was made from these variables.
