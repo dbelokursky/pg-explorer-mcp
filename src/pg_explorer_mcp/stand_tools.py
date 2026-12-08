@@ -50,6 +50,7 @@ from .tools import (
     RUN_SELECT_LIMIT,
     SEARCH_LIMIT,
     Answer,
+    Server,
     Tool,
     ToolError,
     argument,
@@ -126,10 +127,20 @@ def build_stand_tools(
 ) -> list[Tool]:
     """The tools of this profile for the stands of the pool's registry."""
     names = STAND_PROFILES[profile]
-    # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    offered = offered_tools(names, saved)
-    analyze = profile == "analyst"
     query_log = query_log or QueryLog(None)
+    # status names the tools this server offers: a profile's conditional tool counts only when configured.
+    server = Server(
+        install_dir,
+        offered=offered_tools(names, saved),
+        name=name,
+        budget=budget,
+        profile=profile,
+        warnings=warnings,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+    )
+    analyze = profile == "analyst"
     stand = argument("stand", stands=_stands_named(pool.registry))
     stands = argument("stands", limit=MAX_STANDS_PER_CALL)
     database = argument("database")
@@ -145,19 +156,7 @@ def build_stand_tools(
             name="status",
             **tool_text("status", stands_note=True),
             properties={"stand": argument("stand_status")},
-            handler=lambda args: stand_status(
-                pool,
-                install_dir,
-                budget=budget,
-                profile=profile,
-                names=offered,
-                warnings=warnings,
-                query_log=query_log,
-                name=name,
-                stand=args.get("stand"),
-                glossary=glossary,
-                saved=saved,
-            ),
+            handler=lambda args: stand_status(pool, server, args.get("stand")),
         ),
         Tool(
             name="list_schemas",
@@ -330,39 +329,20 @@ def _fresh(pool: Pool, handler: Callable[[dict[str, Any]], Answer]) -> Callable[
     return run
 
 
-def stand_status(
-    pool: Pool,
-    install_dir: str,
-    *,
-    budget: int,
-    profile: str,
-    names: Sequence[str],
-    warnings: Sequence[str],
-    query_log: QueryLog,
-    name: str,
-    stand: Any,
-    glossary: Glossary | None = None,
-    saved: SavedQueries | None = None,
-) -> list[str]:
+def stand_status(pool: Pool, server: Server, stand: Any) -> list[str]:
     """Status of the entry for many stands: every stand, or one that is asked about."""
     registry = pool.registry
     stands = registry.stands()
     about, store_warnings = store_lines(pool.passwords, off=pool.passwords_off)
     lines = status_frame(
-        install_dir,
-        name=name,
-        profile=profile,
-        names=names,
-        query_log=query_log,
-        glossary=glossary,
-        saved=saved,
+        server,
         lead=[
             # Survives the cut of a small budget: install.py reads it to tell whether the entry is ready.
             Keep(t("status.stands", count=len(stands), stands=summarize(stands), connections=len(registry.targets))),
             t("status.registry", files=", ".join(registry.files) or t("error.none")),
         ],
         about=about,
-        complained=(*warnings, *store_warnings),
+        complained=(*server.warnings, *store_warnings),
     )
     # The registry's own problems come last.
     lines.extend(t("status.warning", warning=warning) for warning in registry_warnings(registry))
@@ -371,7 +351,7 @@ def stand_status(
             t(
                 "status.limits_stands",
                 tables=LIST_TABLES_LIMIT,
-                budget=budget,
+                budget=server.budget,
                 connections=pool.limit,
                 many=MAX_STANDS_PER_CALL,
             )
@@ -384,7 +364,7 @@ def stand_status(
     # reported and the next one tried; a host that did not answer ends the check.
     logins = [target for _, targets in by_database(registry.of_stand(chosen)) for target in targets]
     for target in logins[:CATALOG_ATTEMPTS]:
-        failure, checked = _check(pool, target, budget)
+        failure, checked = _check(pool, target, server.budget)
         lines.extend(checked)
         if failure is None or failure.host_down:
             break

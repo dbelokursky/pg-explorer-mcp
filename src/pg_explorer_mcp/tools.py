@@ -13,7 +13,7 @@ import json
 import platform
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Union
 
 from . import __version__, diagram, health, i18n, passwords
@@ -110,6 +110,40 @@ def tool_text(name: str, **options: Any) -> dict[str, Any]:
 def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str, ...]:
     """The tools status names: a profile's conditional tool counts only when it is configured."""
     return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+
+
+@dataclass(frozen=True)
+class Server:
+    """What status says of the server itself, whichever database is asked about: the facts of one entry in one object.
+
+    Each builder (build_tools, build_stand_tools) makes one from its keyword arguments, and status, stand_status
+    and the builders of their lines (status_frame, status_head, status_tail) take it where the eight facts used to
+    travel through every signature. offered are the tools status names, as the builder offered them.
+    """
+
+    install_dir: str
+    offered: Sequence[str] = ()
+    name: str = DEFAULT_NAME
+    budget: int = DEFAULT_BUDGET
+    profile: str = DEFAULT_PROFILE
+    warnings: Sequence[str] = ()
+    query_log: QueryLog = field(default_factory=lambda: QueryLog(None))
+    glossary: Glossary | None = None
+    saved: SavedQueries | None = None
+
+    def catalog_warnings(self) -> list[str]:
+        """The glossary's and the saved queries' warnings, of their files as they are now.
+
+        Both are re-read when they changed, as the tools do before they use them: a warning raised by an
+        edit reaches status without a restart.
+        """
+        for kept in (self.glossary, self.saved):
+            if kept is not None:
+                kept.refresh()
+        return [
+            *(self.glossary.warnings if self.glossary is not None else []),
+            *(self.saved.warnings if self.saved is not None else []),
+        ]
 
 
 def argument(key: str, *, type: str = "string", **text: Any) -> dict[str, Any]:
@@ -491,7 +525,17 @@ def build_tools(
     query_log = query_log or QueryLog(None)
     names = PROFILES[profile]
     # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    offered = offered_tools(names, saved)
+    server = Server(
+        install_dir,
+        offered=offered_tools(names, saved),
+        name=name,
+        budget=budget,
+        profile=profile,
+        warnings=warnings,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+    )
     analyze = profile == "analyst"
     table = argument("table")
     schema = argument("schema")
@@ -504,18 +548,7 @@ def build_tools(
             name="status",
             **tool_text("status"),
             properties={},
-            handler=lambda _args: status(
-                db,
-                install_dir,
-                budget=budget,
-                profile=profile,
-                names=offered,
-                warnings=warnings,
-                query_log=query_log,
-                name=name,
-                glossary=glossary,
-                saved=saved,
-            ),
+            handler=lambda _args: status(db, server),
         ),
         Tool(
             name="list_tables",
@@ -592,18 +625,6 @@ def build_tools(
     return finish(tools, names, budget=budget, query_log=query_log)
 
 
-def glossary_and_queries_warnings(glossary: Glossary | None, saved: SavedQueries | None) -> list[str]:
-    """The glossary's and the saved queries' warnings, of their files as they are now.
-
-    Both are re-read when they changed, as the tools do before they use them: a warning raised by an
-    edit reaches status without a restart.
-    """
-    for kept in (glossary, saved):
-        if kept is not None:
-            kept.refresh()
-    return [*(glossary.warnings if glossary is not None else []), *(saved.warnings if saved is not None else [])]
-
-
 def store_lines(store: passwords.Passwords | None, *, off: bool) -> tuple[list[str], list[str]]:
     """What status says about the password store (ADR 0012): a line, and a warning when it is unreadable."""
     if store is None:
@@ -636,23 +657,22 @@ def password_lines(db: Database, *, with_store: bool = True) -> tuple[list[str],
     return about, warned
 
 
-def status_head(install_dir: str, *, name: str) -> list[str]:
+def status_head(server: Server) -> list[str]:
     """The lines every status starts with: the server's version, its name, that it only reads."""
     return [
-        t("status.version", version=__version__, python=platform.python_version(), path=install_dir),
-        t("status.name", name=name),
+        t("status.version", version=__version__, python=platform.python_version(), path=server.install_dir),
+        t("status.name", name=server.name),
         t("status.read_only"),
     ]
 
 
-def status_tail(
-    profile: str, names: Sequence[str], query_log: QueryLog, *, glossary: Glossary | None, saved: SavedQueries | None
-) -> list[str]:
+def status_tail(server: Server) -> list[str]:
     """The profile, the language, the query log, then the glossary and the saved queries: both statuses end so."""
+    glossary, saved = server.glossary, server.saved
     return [
-        t("status.profile", profile=profile, tools=", ".join(names)),
+        t("status.profile", profile=server.profile, tools=", ".join(server.offered)),
         t("status.language", language=current()),
-        query_log.describe(),
+        server.query_log.describe(),
         *catalog_lines(
             "status.glossary",
             glossary.entries if glossary is not None else (),
@@ -712,68 +732,38 @@ def ready(status: str) -> bool:
     return any(line.startswith(markers) for line in status.splitlines())
 
 
-def status_frame(
-    install_dir: str,
-    *,
-    name: str,
-    profile: str,
-    names: Sequence[str],
-    query_log: QueryLog,
-    glossary: Glossary | None,
-    saved: SavedQueries | None,
-    lead: Sequence[str],
-    about: Sequence[str],
-    complained: Sequence[str],
-) -> list[str]:
+def status_frame(server: Server, *, lead: Sequence[str], about: Sequence[str], complained: Sequence[str]) -> list[str]:
     """The frame of both statuses: the head, what is asked about (lead), the passwords (about), the tail, the warnings.
 
     Each complaint becomes a warning line; the glossary's and the saved queries' own warnings join them there.
     Their files are re-read before the tail counts them, so the count and the warnings speak of one state of
     the files: status used to count the entries read at start-up and warn about a line of the file as it was now.
     """
-    complained = (*complained, *glossary_and_queries_warnings(glossary, saved))
+    complained = (*complained, *server.catalog_warnings())
     return [
-        *status_head(install_dir, name=name),
+        *status_head(server),
         *lead,
         *about,
-        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
+        *status_tail(server),
         *(t("status.warning", warning=warning) for warning in complained),
     ]
 
 
-def status(
-    db: Database,
-    install_dir: str,
-    *,
-    budget: int,
-    profile: str,
-    names: Sequence[str],
-    warnings: Sequence[str],
-    query_log: QueryLog,
-    name: str = DEFAULT_NAME,
-    glossary: Glossary | None = None,
-    saved: SavedQueries | None = None,
-) -> list[str]:
+def status(db: Database, server: Server) -> list[str]:
     """The status answer: server, target, profile, language, limits and warnings."""
     about, password_warnings = password_lines(db)
     lines = status_frame(
-        install_dir,
-        name=name,
-        profile=profile,
-        names=names,
-        query_log=query_log,
-        glossary=glossary,
-        saved=saved,
+        server,
         lead=[t("status.target", target=db.describe_target())],
         about=about,
-        complained=(*warnings, *password_warnings),
+        complained=(*server.warnings, *password_warnings),
     )
     try:
         info = db.server_info()
     except DatabaseUnavailableError as exc:
         lines.append(Keep(t("status.unavailable", reason=exc)))
         return lines
-    lines.extend(connected_lines(info, budget))
+    lines.extend(connected_lines(info, server.budget))
     return lines
 
 

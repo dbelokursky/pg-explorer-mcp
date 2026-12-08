@@ -55,6 +55,19 @@ def test_saved_queries_add_their_tool_where_the_profile_says(tmp_path: Path) -> 
     assert tuple(tool.name for tool in tools) == PROFILES["analyst"]
 
 
+def test_status_keeps_naming_the_conditional_tool_the_builder_offered(tmp_path: Path) -> None:
+    """The tools status names (Server.offered) are fixed when the tools are built, as tools/list is: the saved queries
+    emptied afterwards take the tool out of neither, and the profile line goes on naming it."""
+    file = write(tmp_path / "queries.conf", "[one]\nquery = SELECT 1\n")
+    saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(file)})
+    tools = by_name(build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="analyst", saved=saved))
+    write(file, "")
+    status = tools["status"].call({})
+    assert "run_saved_query" in tools
+    assert next(line for line in status.splitlines() if line.startswith("profile: ")).endswith("run_saved_query)")
+    assert "saved queries:" not in status  # the file as it is now holds none
+
+
 def test_only_analysts_may_ask_explain_to_run_the_query() -> None:
     assert "analyze" not in tools_for("explore")["explain_query"].properties
     assert "analyze" in tools_for("analyst")["explain_query"].properties
