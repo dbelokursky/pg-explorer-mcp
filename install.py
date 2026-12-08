@@ -56,35 +56,9 @@ ROOT = Path(__file__).resolve().parent
 RUN_PY = str(ROOT / "run.py")
 # The one reading of a status that says the server is up lives with the lines it reads (tools.ready).
 ready = tools.ready
-SERVER_NAME = "pg"  # further databases register as pg-<name>
+SERVER_NAME = tools.DEFAULT_NAME  # further databases register as pg-<name>
 STANDS_NAME = "stands"  # the entry an import registers: pg-stands, with PG_EXPLORER_MCP_STANDS=*
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,29}")
-SETTINGS_FILES = {"gigacode": "~/.gigacode/settings.json", "qwen": "~/.qwen/settings.json"}
-EXTENSION_CLIENTS = ("gigacode", "qwen")  # the clients that link pg-explorer-mcp as an extension too
-COPIED_ENV = (
-    "PGHOST",
-    "PGPORT",
-    "PGDATABASE",
-    "PGUSER",
-    "PGSSLMODE",
-    "PGSSLROOTCERT",
-    "PGPASSFILE",
-    "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS",
-    "PG_EXPLORER_MCP_MAX_RESPONSE_CHARS",
-    "PG_EXPLORER_MCP_PROFILE",
-    "PG_EXPLORER_MCP_QUERY_LOG",
-    "PG_EXPLORER_MCP_GLOSSARY_FILE",
-    "PG_EXPLORER_MCP_QUERIES_FILE",
-    "PG_EXPLORER_MCP_SOCKET_TIMEOUT_S",
-    # many stands in one entry (ADR 0006)
-    "PG_EXPLORER_MCP_STANDS",
-    "PG_EXPLORER_MCP_STANDS_FILE",
-    "PGSERVICEFILE",
-    "PG_EXPLORER_MCP_MAX_CONNECTIONS",
-    # the password store of the system (ADR 0012); off is the value worth passing on
-    passwords.STORE_VARIABLE,
-)
-PROFILES = ("schema", "explore", "analyst")
 YES = ("y", "yes", "д", "да")
 
 
@@ -93,23 +67,9 @@ def shell_env() -> dict[str, str]:
     return environment.with_legacy_names(os.environ)
 
 
-def server_name(name: str | None = None) -> str:
-    """The entry in mcpServers: pg, or pg-<name> for a further database."""
-    return f"{SERVER_NAME}-{name}" if name else SERVER_NAME
-
-
 def server_entry(profile: str | None = None, language: str | None = None, name: str | None = None) -> dict[str, Any]:
-    """The pg entry for the agent settings, as the agent will start it."""
-    entry: dict[str, Any] = {"command": sys.executable, "args": ["-I", RUN_PY], "timeout": 30000}
-    shell = shell_env()
-    env = {variable: shell[variable] for variable in COPIED_ENV if shell.get(variable)}
-    env["PG_EXPLORER_MCP_NAME"] = server_name(name)  # status says which entry, and so which database, it is
-    if profile:
-        env["PG_EXPLORER_MCP_PROFILE"] = profile
-    if language:
-        env["PG_EXPLORER_MCP_LANG"] = language
-    entry["env"] = env
-    return entry
+    """The entry this script registers: run.py of this checkout, over the shell's settings (clients.server_entry)."""
+    return clients.server_entry(shell_env(), RUN_PY, profile, language, name)
 
 
 def register(settings_path: str | Path, entry: dict[str, Any], name: str = SERVER_NAME) -> bool:
@@ -202,11 +162,7 @@ def main(argv: list[str]) -> int:
     if sys.version_info < MIN_PYTHON:
         sys.exit(t("install.old_python", need=".".join(map(str, MIN_PYTHON)), have=platform.python_version()))
 
-    parser = argparse.ArgumentParser(description=t("install.description"))
-    _common_options(parser)
-    parser.add_argument("--check", action="store_true", help=t("install.help.check"))
-    parser.add_argument("--name", type=_name, help=t("install.help.name"))
-    _commands(parser.add_subparsers(dest="command"))
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "import":
         return import_command(args, language)
@@ -216,7 +172,7 @@ def main(argv: list[str]) -> int:
         return password_command(args)
 
     entry = server_entry(args.profile, language, args.name)
-    name = server_name(args.name)
+    name = clients.server_name(args.name)
     if args.print:
         show(clients.CLIENTS[args.client], name, entry)
         return 0
@@ -227,7 +183,7 @@ def main(argv: list[str]) -> int:
     ok = check(entry)
     if not args.check:
         print()
-        if args.client in EXTENSION_CLIENTS:
+        if args.client in clients.EXTENSION_CLIENTS:
             link_hints(args.client)
         print(t("install.restart"))
         offer_clients(name, entry, besides=args.client)
@@ -240,19 +196,9 @@ def main(argv: list[str]) -> int:
 def link_hints(client: str) -> None:
     """How to link the extension, and which folder an extension linked as pg-mcp left in the client."""
     print(t("install.next", client=client, path=ROOT))
-    old = old_extension(client)
+    old = clients.old_extension(client, shell_env(), Path.home())
     if old is not None:
         print(t("install.old_extension", path=old))
-
-
-def old_extension(client: str) -> Path | None:
-    """The client's folder of the extension linked as pg-mcp before 0.8.0, when there is one (ADR 0007).
-
-    The client loads it under the new name from the manifest, but cannot remove it by either name, and
-    refuses a new link while it is there. Its format is the client's, so install.py only names it.
-    """
-    folder = Path(SETTINGS_FILES[client]).expanduser().parent / "extensions" / "pg-mcp"
-    return folder if folder.is_dir() else None
 
 
 def install_into(key: str, name: str, entry: dict[str, Any]) -> bool:
@@ -270,7 +216,7 @@ def install_into(key: str, name: str, entry: dict[str, Any]) -> bool:
         if path is None:
             show(client, name, entry)
             return True
-        if key in SETTINGS_FILES:
+        if key in clients.EXTENSION_CLIENTS:
             return register(path, entry, name)
         return _write(client, path, name, entry)
 
@@ -304,10 +250,24 @@ def offer_clients(name: str, entry: dict[str, Any], *, besides: str) -> None:
     print(t("clients.offer_hint", name=name, command=f"{sys.executable} {ROOT / 'install.py'} --client {keys}"))
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """The command line of install.py, its help in the current language: the options, --check, --name, the commands.
+
+    offer_import builds the arguments of an import through it too, so that a command run from a terminal
+    and one typed by the user are parsed alike.
+    """
+    parser = argparse.ArgumentParser(description=t("install.description"))
+    _common_options(parser)
+    parser.add_argument("--check", action="store_true", help=t("install.help.check"))
+    parser.add_argument("--name", type=_name, help=t("install.help.name"))
+    _commands(parser.add_subparsers(dest="command"))
+    return parser
+
+
 def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--client", choices=list(clients.CLIENTS), default="gigacode", help=t("install.help.client"))
     parser.add_argument("--print", action="store_true", help=t("install.help.print"))
-    parser.add_argument("--profile", choices=PROFILES, help=t("install.help.profile"))
+    parser.add_argument("--profile", choices=list(tools.PROFILES), help=t("install.help.profile"))
     parser.add_argument("--lang", choices=i18n.LANGUAGES, help=t("install.help.lang"))
 
 
@@ -371,7 +331,7 @@ def import_command(args: argparse.Namespace, language: str) -> int:
     if not args.write:
         print(t("import.dry_run"))
         if args.print:
-            show(clients.CLIENTS[args.client], server_name(STANDS_NAME), entry)  # what --write would register
+            show(clients.CLIENTS[args.client], clients.server_name(STANDS_NAME), entry)  # what --write would register
         return 0
     written: list[str] = []
     try:
@@ -386,16 +346,16 @@ def import_command(args: argparse.Namespace, language: str) -> int:
     for line in written:
         print(line)
     if args.print:
-        show(clients.CLIENTS[args.client], server_name(STANDS_NAME), entry)
+        show(clients.CLIENTS[args.client], clients.server_name(STANDS_NAME), entry)
         return 0  # the registry is written; the entry is shown instead of being registered, as --print says
-    if not install_into(args.client, server_name(STANDS_NAME), entry):
+    if not install_into(args.client, clients.server_name(STANDS_NAME), entry):
         # Why it could not register was said. The stands are in the registry all the same; the entry is
         # registered by hand (python3 install.py --name stands) once the agent's settings can be written.
         return 1
     ok = check(entry)
     print()
     print(t("install.restart"))
-    offer_clients(server_name(STANDS_NAME), entry, besides=args.client)
+    offer_clients(clients.server_name(STANDS_NAME), entry, besides=args.client)
     offer_export(besides=args.source)  # the stands are in the tool they came from already
     return 0 if ok else 1
 
@@ -594,10 +554,8 @@ def offer_import(language: str) -> None:
     if answer.strip().lower() in YES:
         for source in found:
             print()
-            import_command(argparse.Namespace(source=source, file=None, workspace=None, project=None, write=False,
-                                              prune=False, stand_pattern=imports.DEFAULT_STAND_PATTERN,
-                                              client="gigacode", profile=None, lang=language, print=False),
-                           language)  # fmt: skip
+            # Parsed as the user's own "install.py import <source> --lang <language>" is: one command line.
+            import_command(build_parser().parse_args(["import", source, "--lang", language]), language)
     print(t("import.offer_hint"))
     for source in found:
         print(f"  {command} {source} --write --lang {language}")

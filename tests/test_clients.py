@@ -242,3 +242,35 @@ class TestWrite:
         assert len(set(waiting)) == 2
         assert all(name.startswith("mcp.json.pg-explorer-mcp-new-") for name in waiting)
         assert not [child for child in tmp_path.iterdir() if child.name.endswith(".tmp")]
+
+
+class TestServerEntry:
+    """The entry itself, before a client wraps it: the interpreter, run.py and the settings passed on."""
+
+    def test_the_entry_names_itself_and_passes_the_settings_on_but_never_the_password(self) -> None:
+        entry = clients.server_entry(
+            {"PGHOST": "db.example", "PGPASSWORD": "a secret", "PGUSER": "app"}, "/opt/run.py", "analyst", "ru", "sales"
+        )
+        assert entry == {
+            "command": sys.executable,
+            "args": ["-I", "/opt/run.py"],
+            "timeout": 30000,
+            "env": {
+                "PGHOST": "db.example",
+                "PGUSER": "app",
+                "PG_EXPLORER_MCP_NAME": "pg-sales",
+                "PG_EXPLORER_MCP_PROFILE": "analyst",
+                "PG_EXPLORER_MCP_LANG": "ru",
+            },
+        }
+
+    def test_the_entry_is_pg_or_pg_name_for_a_further_database(self) -> None:
+        assert (clients.server_name(), clients.server_name("sales")) == ("pg", "pg-sales")
+        assert clients.server_entry({}, "/opt/run.py")["env"] == {"PG_EXPLORER_MCP_NAME": "pg"}
+
+    def test_the_folder_of_the_old_extension_sits_next_to_the_settings_file(self, home: Path) -> None:
+        assert clients.old_extension("gigacode", {}, home) is None
+        old = home / ".gigacode" / "extensions" / "pg-mcp"
+        old.mkdir(parents=True)
+        assert clients.old_extension("gigacode", {}, home) == old
+        assert clients.old_extension("jetbrains", {}, home) is None  # no settings file: no extension link
