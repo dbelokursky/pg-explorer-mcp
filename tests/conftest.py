@@ -2,7 +2,8 @@
 
 Integration tests need a real PostgreSQL. One is there when PG_EXPLORER_MCP_IT=1 and the PG*
 variables point at it (the way CI does); without the variable, a Docker that is running gets a
-postgres:16 container for the length of the run, so a plain `uv run pytest` tests everything.
+postgres:16 container for the length of the run — started through its CLI (tests/docker_container.py),
+no Python package in between — so a plain `uv run pytest` tests everything.
 PG_EXPLORER_MCP_IT=0 keeps the skips, and PGHOST set without the variable does too: a database
 of one's own is opted into, not guessed at. The image is PG_EXPLORER_MCP_IT_IMAGE's, postgres:16
 by default, so `PG_EXPLORER_MCP_IT_IMAGE=postgres:13 uv run pytest -m integration` tries another
@@ -14,12 +15,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tarfile
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
-from io import BytesIO
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -28,6 +26,8 @@ from pg_explorer_mcp import i18n, passwords
 from pg_explorer_mcp.stand_tools import build_stand_tools
 from pg_explorer_mcp.stands import Pool, Registry
 from pg_explorer_mcp.tools import Tool
+from tests import docker_container
+from tests.docker_container import Container
 from tests.helpers import (
     ROOT,
     STANDS_ON,
@@ -43,7 +43,7 @@ from tests.helpers import (
 IT_VARIABLES = ("PG_EXPLORER_MCP_IT", "PG_MCP_IT")  # the second name is the one before 0.8.0
 DEFAULT_IMAGE = "postgres:16"
 INTEGRATION = any(os.environ.get(name) == "1" for name in IT_VARIABLES)
-_started: object | None = None  # the container this run started, stopped when the run ends
+_started: Container | None = None  # the container this run started, stopped when the run ends
 # A server the tests start as a process must leave the system's password store alone (ADR 0012); one that
 # runs in this process gets a store of its own in memory, from the fixture below.
 os.environ.setdefault(passwords.STORE_VARIABLE, "off")
@@ -69,39 +69,47 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 def pytest_unconfigure(config: pytest.Config) -> None:  # noqa: ARG001
     if _started is not None:
-        with suppress(Exception):  # the session is over either way; Ryuk would take it too
-            _started.stop()  # type: ignore[attr-defined]
+        with suppress(Exception):  # the session is over either way; the label finds it for the next run
+            _started.stop()
 
 
 def _start_postgres() -> bool:
     """Start the container the tests will read, and point the PG* variables at it.
 
-    Returns False, leaving everything as it was, when Docker is not there or cannot start it.
+    Returns False, leaving everything as it was, when Docker is not there or cannot start the
+    container. One that is up and never ready is another matter: that Docker is broken, and the run
+    ends saying so — a skip would paint it green with every integration test left out.
     """
     global _started  # noqa: PLW0603
-    try:  # 4.15 moved the module; 4.13, the one Python 3.9 resolves to, has only the old one
-        from testcontainers.community.postgres import PostgresContainer  # noqa: PLC0415  (dev-only, and only here)
-    except ImportError:
-        try:
-            from testcontainers.postgres import PostgresContainer  # noqa: PLC0415
-        except ImportError:  # a checkout without dev dependencies: the skips explain the rest
-            return False
+    if not docker_container.available():
+        return False
     try:
-        container = PostgresContainer(
+        docker_container.remove_leftovers()
+        container = Container(
             os.environ.get("PG_EXPLORER_MCP_IT_IMAGE", DEFAULT_IMAGE),
-            # The tests create databases and roles, so the superuser it is; the password is this
-            # throwaway container's own, not a secret anywhere.
-            username="postgres",
-            password="postgres",  # noqa: S106
-            dbname="postgres",
+            env={
+                # The tests create databases and roles, so the superuser it is; the password is this
+                # throwaway container's own, not a secret anywhere.
+                "POSTGRES_USER": "postgres",
+                "POSTGRES_PASSWORD": "postgres",
+                "POSTGRES_DB": "postgres",
+            },
+            ports=[5432],
         )
         container.start()
-    except Exception:
-        return False
+    except docker_container.DockerError:
+        return False  # the daemon does not answer, or the image would not come
+    try:
+        # Over TCP, on the loopback inside the container: during its init the image runs a temporary
+        # server on the socket alone, which would answer a probe there before the database exists.
+        container.wait_until(["pg_isready", "-h", "127.0.0.1", "-U", "postgres"])
+    except docker_container.DockerError as exc:
+        container.stop()
+        raise pytest.UsageError(f"PostgreSQL for the integration tests: {exc}") from exc
     _started = container
     os.environ.update(
-        PGHOST=str(container.get_container_host_ip()),
-        PGPORT=str(container.get_exposed_port(container.port)),
+        PGHOST=docker_container.HOST,
+        PGPORT=str(container.port(5432)),
         PGUSER="postgres",
         PGPASSWORD="postgres",
         PGDATABASE="postgres",
@@ -158,7 +166,7 @@ def tools(pool: Pool) -> dict[str, Tool]:
 
 
 @pytest.fixture(scope="session")
-def own_postgres() -> object | None:
+def own_postgres() -> Container | None:
     """The container this run started, or None when the database came from outside.
 
     Tests that need a program beside PostgreSQL find it in that container; an external
@@ -168,26 +176,24 @@ def own_postgres() -> object | None:
 
 
 @pytest.fixture(scope="session")
-def run_psql_file(own_postgres: object | None) -> Iterator[PsqlFile | None]:
+def run_psql_file(own_postgres: Container | None) -> Iterator[PsqlFile | None]:
     """A way to run a SQL file with psql the way a DBA would; None when there is no way.
 
     With this run's own container, psql runs inside it — the version matching the server, over
-    the local socket, the file copied in. With an external database, the host's psql connects
+    the local socket, the file on its stdin. With an external database, the host's psql connects
     the way the PG* variables say. Neither being there is the caller's skip to explain.
     """
     if own_postgres is not None:
 
         def inside(sql: Path, variables: Mapping[str, str]) -> None:
-            wrapped = own_postgres.get_wrapped_container()  # type: ignore[attr-defined]
-            _copy_into(wrapped, f"/tmp/{sql.name}", sql.read_bytes())  # noqa: S108  (the container's /tmp)
             flags = [f"-v{name}={value}" for name, value in variables.items()]
-            code, (_out, err) = wrapped.exec_run(
-                ["psql", "-X", "-q", *flags, "-f", f"/tmp/{sql.name}"],  # noqa: S108  (the container's /tmp, not the host's)
+            code, _out, err = own_postgres.exec(
+                ["psql", "-X", "-q", *flags, "-f", "-"],
+                stdin=sql.read_bytes(),
                 environment={  # exec runs as root: the role is named, and it is the container's superuser
                     "PGUSER": "postgres",
                     "PGDATABASE": os.environ.get("PGDATABASE", "postgres"),
                 },
-                demux=True,
             )
             if code != 0:
                 tail = (err or b"").decode("utf-8", "replace").strip()[-2000:]
@@ -208,16 +214,6 @@ def run_psql_file(own_postgres: object | None) -> Iterator[PsqlFile | None]:
             raise AssertionError(f"psql failed ({done.returncode}): {tail}")
 
     yield on_host
-
-
-def _copy_into(wrapped: Any, path: str, data: bytes) -> None:
-    """A file into the container, the way the Docker API takes files: as a tar stream."""
-    stream = BytesIO()
-    with tarfile.open(fileobj=stream, mode="w") as archive:
-        info = tarfile.TarInfo(name=path.rsplit("/", 1)[-1])
-        info.size = len(data)
-        archive.addfile(info, BytesIO(data))
-    wrapped.put_archive("/tmp", stream.getvalue())  # noqa: S108  (the container's /tmp)
 
 
 @pytest.fixture
