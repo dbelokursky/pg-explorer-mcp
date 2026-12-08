@@ -22,10 +22,10 @@ from collections.abc import Iterator
 
 import pg8000.native
 import pytest
-from testcontainers.core.container import DockerContainer
 
 from pg_explorer_mcp.db import Database, Settings
 from pg_explorer_mcp.tools import Tool, build_tools
+from tests.docker_container import Container
 from tests.helpers import ROOT, it_suffix
 
 pytestmark = pytest.mark.integration
@@ -41,7 +41,7 @@ def free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def pooler(own_postgres: object | None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
+def pooler(own_postgres: Container | None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
     """PG* variables that point at a pgbouncer in transaction mode in front of the test database."""
     if own_postgres is not None:
         yield from _pooler_container(own_postgres)
@@ -93,7 +93,7 @@ def pooler(own_postgres: object | None, tmp_path_factory: pytest.TempPathFactory
         process.wait(timeout=10)
 
 
-def _pooler_container(postgres: object) -> Iterator[dict[str, str]]:
+def _pooler_container(postgres: Container) -> Iterator[dict[str, str]]:
     """A pgbouncer container beside this run's PostgreSQL container, both on Docker's bridge.
 
     The pooler reaches the database by its address on that bridge, container port to container
@@ -102,29 +102,28 @@ def _pooler_container(postgres: object) -> Iterator[dict[str, str]]:
     and the prepared statements are set the way the host process's ini sets them.
     """
     settings = Settings.from_env(os.environ)
-    wrapped = postgres.get_wrapped_container()  # type: ignore[attr-defined]
-    wrapped.reload()
-    attached = wrapped.attrs["NetworkSettings"]["Networks"]
-    address = next(iter(attached.values()))["IPAddress"]  # bridge, or whatever network it is on
-    bouncer = (
-        DockerContainer(os.environ.get("PG_EXPLORER_MCP_PGBOUNCER_IMAGE", DEFAULT_PGBOUNCER_IMAGE))
-        .with_exposed_ports(5432)
-        .with_env("DB_HOST", address)
-        .with_env("DB_PORT", "5432")
-        .with_env("DB_NAME", settings.database)
-        .with_env("DB_USER", settings.user)
-        .with_env("DB_PASSWORD", settings.password or "")
-        .with_env("ADMIN_USERS", settings.user)
-        # plain, not trust: the image writes the password into its userlist as plain text then,
-        # which is the only form pgbouncer can answer SCRAM with both ways.
-        .with_env("AUTH_TYPE", "plain")
-        .with_env("POOL_MODE", "transaction")
-        .with_env("SERVER_RESET_QUERY", "DISCARD ALL")
-        .with_env("SERVER_RESET_QUERY_ALWAYS", "1")
-        .with_env("MAX_PREPARED_STATEMENTS", "0")
+    address = postgres.address()  # bridge, or whatever network it is on
+    bouncer = Container(
+        os.environ.get("PG_EXPLORER_MCP_PGBOUNCER_IMAGE", DEFAULT_PGBOUNCER_IMAGE),
+        env={
+            "DB_HOST": address,
+            "DB_PORT": "5432",
+            "DB_NAME": settings.database,
+            "DB_USER": settings.user,
+            "DB_PASSWORD": settings.password or "",
+            "ADMIN_USERS": settings.user,
+            # plain, not trust: the image writes the password into its userlist as plain text then,
+            # which is the only form pgbouncer can answer SCRAM with both ways.
+            "AUTH_TYPE": "plain",
+            "POOL_MODE": "transaction",
+            "SERVER_RESET_QUERY": "DISCARD ALL",
+            "SERVER_RESET_QUERY_ALWAYS": "1",
+            "MAX_PREPARED_STATEMENTS": "0",
+        },
+        ports=[5432],
     )
     bouncer.start()
-    port = int(bouncer.get_exposed_port(5432))
+    port = bouncer.port(5432)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
@@ -167,17 +166,15 @@ def _pooler_container(postgres: object) -> Iterator[dict[str, str]]:
         bouncer.stop()
 
 
-def _give_up(bouncer: DockerContainer, address: str, why: str = "never came to listen") -> None:
-    out, err = bouncer.get_logs()
-    logs = (out + err).decode("utf-8", "replace")[-1500:]
+def _give_up(bouncer: Container, address: str, why: str = "never came to listen") -> None:
+    logs = bouncer.logs()[-1500:]
     bouncer.stop()
     pytest.fail(f"the pgbouncer container ({why}, backend at {address}):\n{logs}")
 
 
-def _step_aside(bouncer: DockerContainer, address: str, why: str) -> None:
+def _step_aside(bouncer: Container, address: str, why: str) -> None:
     """Give the pooler tests up for this run, saying what the pooler itself had to say."""
-    out, err = bouncer.get_logs()
-    logs = (out + err).decode("utf-8", "replace")[-800:]
+    logs = bouncer.logs()[-800:]
     bouncer.stop()
     pytest.skip(f"pgbouncer beside the container cannot reach {address} ({why}):\n{logs}")
 
