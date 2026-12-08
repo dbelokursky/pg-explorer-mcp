@@ -6,17 +6,22 @@ python-dotenv into uv.lock — ten of its 33 packages, and the subject of seven 
 vulnerabilities of its Python 3.9 branch. Every machine that can run a container has the CLI, and it
 speaks to the same daemon.
 
-Every container carries the label LABEL with this run's value. A run that crashed cannot stop its own,
-so the next one removes what it finds by the label — by the label only, nothing else is touched.
+Every container carries the label LABEL with this run's token. A run that crashed cannot stop its own,
+so the next one removes what it finds by the label once it is an hour old — by the label only, nothing
+else is touched. A younger one belongs to a run that is going on right now on the same machine (the tests
+run on 3.9 and 3.14 side by side): it is left alone, and said of once.
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from time import monotonic, sleep
+from typing import NamedTuple
 
 LABEL = "pg-explorer-mcp.test"
 RUN = token_hex(6)  # this run's value of the label
@@ -25,10 +30,22 @@ START_TIMEOUT = 600.0  # `docker run` pulls a missing image first: minutes on a 
 READY_TIMEOUT = 300.0  # a server that is not up by then is not coming
 CALL_TIMEOUT = 60.0  # every other call: a daemon that takes longer is not there
 POLL_INTERVAL = 0.5
+LEFTOVER_AGE = timedelta(hours=1)  # a run of these tests takes minutes: a container this old is nobody's
+# What `docker ps -a` is asked for, tab-separated (the CLI turns `\t` into a tab): the id, the time of
+# creation as Go prints it, the state, and the label's value — the token of the run that started it.
+LISTED = '{{.ID}}\\t{{.CreatedAt}}\\t{{.State}}\\t{{.Label "' + LABEL + '"}}'
 
 
 class DockerError(RuntimeError):
     """The CLI refused or failed; what it said is the message."""
+
+
+class Leftovers(NamedTuple):
+    """The containers with the label, by age: what becomes of them is remove_leftovers' to say."""
+
+    old: list[str]  # older than LEFTOVER_AGE: of a run that is over — removed
+    young: list[str]  # younger, with another run's token: that run is going on — kept
+    running: int  # of the young ones, how many are running
 
 
 def available() -> bool:
@@ -36,15 +53,67 @@ def available() -> bool:
     return shutil.which("docker") is not None
 
 
+def created_at(text: str) -> datetime | None:
+    """The moment out of `docker ps`'s CreatedAt — `2026-12-08 12:00:00 +0000 UTC`, Go's Time.String — or None.
+
+    The last word is the zone's name as the daemon's clock spells it (`UTC`, `MSK`, `CEST`): the numeric
+    offset before it is what the datetime carries, so the name goes. A line of another shape is nobody's
+    guess: None, and the caller leaves the container alone.
+    """
+    head, _space, _zone = text.rpartition(" ")
+    try:
+        return datetime.strptime(head, "%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(head, "%Y-%m-%d %H:%M:%S.%f %z")  # a fraction of a second, should Go print one
+    except ValueError:
+        return None
+
+
+def leftovers(now: datetime) -> Leftovers:
+    """The containers with the label as `docker ps -a` lists them, read against `now`.
+
+    This run's own token is skipped whatever the age: a container of this run is not this run's to remove
+    here. A line whose time does not parse is skipped too.
+    """
+    old: list[str] = []  # older than LEFTOVER_AGE: of a run that is over — removed
+    young: list[str] = []  # younger, with another run's token: that run is going on — kept
+    running = 0  # of the young ones, how many are running
+    listed = _docker(["ps", "-a", "--filter", f"label={LABEL}", "--format", LISTED])
+    for line in listed.stdout.decode("utf-8", "replace").splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue  # not the shape asked for: left alone
+        container_id, created, state, token = fields
+        moment = created_at(created)
+        if moment is None or token == RUN:
+            continue
+        if moment < now - LEFTOVER_AGE:
+            old.append(container_id)
+        else:
+            young.append(container_id)
+            running += state == "running"
+    return Leftovers(old, young, running)
+
+
 def remove_leftovers() -> None:
     """The containers a previous run of these tests left by crashing before it could stop them.
 
-    Only the ones with the label are listed, so only those are removed; a removal that fails is not
-    worth stopping for — the next call to the daemon tells whether it is there at all.
+    Only the ones with the label are listed, so only those are touched; among them, only those older
+    than LEFTOVER_AGE are removed — a removal that fails is not worth stopping for, the next call to the
+    daemon tells whether it is there at all. The younger ones are another run's, going on right now on
+    the same machine: they are left alone, and one line says how many and how to remove them by hand.
     """
-    ids = _docker(["ps", "-aq", "--filter", f"label={LABEL}"]).stdout.split()
-    if ids:
-        _docker(["rm", "-f", "-v", *(one.decode("ascii", "replace") for one in ids)], check=False)
+    found = leftovers(datetime.now(timezone.utc))
+    if found.old:
+        _docker(["rm", "-f", "-v", *found.old], check=False)
+    if found.young:
+        sys.stderr.write(
+            f"{len(found.young)} container(s) of another run of these tests carry the label {LABEL} "
+            f"({found.running} running), younger than an hour: left alone. docker ps --filter label={LABEL} "
+            "lists them; docker rm -f -v <id> removes them by hand.\n"
+        )
 
 
 def _tail(data: bytes, limit: int = 2000) -> str:

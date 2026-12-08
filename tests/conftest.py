@@ -69,7 +69,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 def pytest_unconfigure(config: pytest.Config) -> None:  # noqa: ARG001
     if _started is not None:
-        with suppress(Exception):  # the session is over either way; the label finds it for the next run
+        with suppress(Exception):  # the session is over either way; the label and its age find it for the next run
             _started.stop()
 
 

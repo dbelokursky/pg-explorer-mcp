@@ -8,14 +8,22 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from tests import conftest, docker_container
-from tests.docker_container import Container, DockerError, published_port, run_args
+from tests.docker_container import Container, DockerError, Leftovers, created_at, leftovers, published_port, run_args
 
 ID = "0123456789abcdef"  # what the fake CLI answers `docker run` with
 LOGS = "PostgreSQL init process complete; ready for start up."
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+
+def created(minutes_ago: int, now: datetime, zone: str = "+0000 UTC") -> str:
+    """A CreatedAt as Go's Time.String prints it: `2026-12-08 10:00:00 +0000 UTC`, so many minutes before now."""
+    moment = now - timedelta(minutes=minutes_ago)
+    return f"{moment:%Y-%m-%d %H:%M:%S} {zone}"
 
 
 class FakeCli:
@@ -28,6 +36,14 @@ class FakeCli:
         self.exec_code = 0  # the exit of every command that is not the probe
         self.probes = 0
         self.calls: list[tuple[tuple[str, ...], bytes | None]] = []
+        # What `docker ps -a --filter label=…` says: a container's id, its age in minutes, its state, the
+        # token of its run; two leftovers of a crashed run, two hours old, unless a test says otherwise.
+        self.now = datetime.now(timezone.utc)  # the clock the ages are read against
+        self.listed: list[tuple[str, int, str, str]] = [
+            ("leftover1", 120, "exited", "aaa"),
+            ("leftover2", 120, "running", "bbb"),
+        ]
+        self.listed_raw: list[str] = []  # lines the daemon prints as they are, shape or not
 
     def __call__(  # the signature is the real one's: the options are the caller's business
         self,
@@ -49,7 +65,14 @@ class FakeCli:
         if not self.daemon:
             return subprocess.CompletedProcess(command, 1, b"", b"Cannot connect to the Docker daemon\n")
         if command[0] == "ps":
-            return subprocess.CompletedProcess(command, 0, b"leftover1\nleftover2\n", b"")
+            lines = [
+                *(
+                    f"{cid}\t{created(minutes_ago, self.now)}\t{status}\t{token}"
+                    for cid, minutes_ago, status, token in self.listed
+                ),
+                *self.listed_raw,
+            ]
+            return subprocess.CompletedProcess(command, 0, ("\n".join(lines) + "\n").encode(), b"")
         if command[0] == "rm":
             return subprocess.CompletedProcess(command, 0, b"", b"")
         if command[0] == "run":
@@ -175,15 +198,89 @@ class TestContainer:
         cli.ready_after = 10**9
         container = Container("postgres:16")
         container.start()
-        with pytest.raises(DockerError, match=rf"(?s)did not become ready in 0 s.*pg_isready.*no response.*{LOGS}"):
+        not_ready = rf"(?s)did not become ready in 0 s.*pg_isready.*no response.*{LOGS}"
+        with pytest.raises(DockerError, match=not_ready):
             container.wait_until(["pg_isready"], timeout=0)
 
 
+class TestCreatedAt:
+    """`docker ps`'s CreatedAt as Go's Time.String prints it: the offset is read, the zone's name is dropped."""
+
+    @pytest.mark.parametrize(
+        ("text", "moment"),
+        [
+            ("2026-12-08 10:00:00 +0000 UTC", NOW - timedelta(hours=2)),
+            (
+                "2026-12-08 13:00:00 +0300 MSK",
+                NOW - timedelta(hours=2),
+            ),  # another offset, another name: the same moment
+            ("2026-12-08 10:00:00.5 +0000 UTC", NOW - timedelta(hours=2) + timedelta(milliseconds=500)),
+        ],
+    )
+    def test_the_offset_stays_and_the_zone_name_goes(self, text: str, moment: datetime) -> None:
+        assert created_at(text) == moment
+
+    @pytest.mark.parametrize("text", ["", "2026-12-08 10:00:00", "2 hours ago", "2026-12-08T10:00:00Z"])
+    def test_another_shape_is_nobodys_guess(self, text: str) -> None:
+        assert created_at(text) is None
+
+
 class TestLeftovers:
-    def test_only_the_labelled_ones_are_listed_and_removed_with_their_volumes(self, cli: FakeCli) -> None:
+    """remove_leftovers(): a crashed run's containers by the label and their age; another run's, going on
+    right now on the same machine (3.9 and 3.14 side by side), are kept and said of once."""
+
+    def test_the_labelled_ones_are_listed_with_time_state_and_token_and_the_old_ones_removed(
+        self, cli: FakeCli, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         docker_container.remove_leftovers()
-        assert cli.said("ps") == [("ps", "-aq", "--filter", "label=pg-explorer-mcp.test")]
+        assert cli.said("ps") == [
+            ("ps", "-a", "--filter", "label=pg-explorer-mcp.test", "--format", docker_container.LISTED)
+        ]
+        assert "\t" not in docker_container.LISTED  # the two characters `\t`: it is the CLI that makes a tab of them
+        assert docker_container.LISTED == '{{.ID}}\\t{{.CreatedAt}}\\t{{.State}}\\t{{.Label "pg-explorer-mcp.test"}}'
         assert cli.said("rm") == [("rm", "-f", "-v", "leftover1", "leftover2")]
+        assert capsys.readouterr().err == ""  # nothing young: nothing said
+
+    def test_a_container_of_another_run_still_going_is_kept_and_said_of_in_one_line(
+        self, cli: FakeCli, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cli.listed = [
+            ("crashed", 120, "exited", "aaa"),  # two hours old: of a run that is over
+            ("theirs1", 5, "running", "ccc"),  # another run's, five minutes old: going on right now
+            ("theirs2", 30, "running", "ccc"),
+            ("theirs3", 59, "created", "ddd"),
+            ("mine", 120, "running", docker_container.RUN),  # this run's token, whatever the age
+        ]
+        docker_container.remove_leftovers()
+        assert cli.said("rm") == [("rm", "-f", "-v", "crashed")]
+        said = capsys.readouterr().err
+        assert said.count("\n") == 1  # one line, nothing more
+        assert "3 container(s) of another run of these tests" in said
+        assert "(2 running)" in said
+        assert "docker ps --filter label=pg-explorer-mcp.test" in said
+        assert "docker rm -f -v <id>" in said
+
+    def test_an_unparseable_line_is_left_alone(self, cli: FakeCli, capsys: pytest.CaptureFixture[str]) -> None:
+        cli.listed = []
+        cli.listed_raw = [
+            "weird\t2026-12-08 08:00:00\trunning\tfff",  # no offset, no zone: old, maybe — nobody's guess
+            "just-an-id",
+            "a\tb\tc\td\te",
+        ]
+        docker_container.remove_leftovers()
+        assert cli.said("rm") == []
+        assert capsys.readouterr().err == ""
+
+    def test_the_age_is_read_against_now_and_this_runs_token_is_never_touched(self, cli: FakeCli) -> None:
+        cli.now = NOW
+        cli.listed = [
+            ("old", 61, "running", "x"),
+            ("edge", 60, "running", "x"),
+            ("new", 1, "exited", "x"),
+            ("mine", 1, "running", docker_container.RUN),
+        ]
+        cli.listed_raw = [f"moscow\t{created(120, NOW, zone='+0300 MSK')}\trunning\tx"]
+        assert leftovers(NOW) == Leftovers(old=["old", "moscow"], young=["edge", "new"], running=1)
 
     def test_nothing_to_remove_is_no_removal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def none(args: Sequence[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
