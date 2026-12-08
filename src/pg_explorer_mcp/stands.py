@@ -462,7 +462,9 @@ class Pool:
     - Whoever takes a connection is its user (Entry): a stand's thread until it ends, the call's own
       thread until it takes another (it holds one at a time) or its call is over; both say so (done).
     - A connection is never closed under a live user. One whose section changed, or beyond the limit,
-      is retired: closed at once when nobody uses it, and otherwise when the last user is over.
+      is retired: closed at once when nobody uses it, and otherwise when the last user is over. One made
+      and not kept — the section changed while it was made, or another thread's was installed first —
+      is closed: it holds no socket yet, and the pool keeps one connection per name.
     - A stand that has not answered in time keeps its thread after the call has answered. The thread
       finishes its statement, and the next call that needs the session waits for it (Database), but it
       takes no new connection and changes nothing the call reports: the login, the outcomes and the
@@ -495,7 +497,7 @@ class Pool:
         A connection is made outside the lock: making one reads the password store, which may be slow
         to answer (a keyring waiting to be unlocked). It delays its own stand alone, then, and neither
         the stands asked with it nor the end of their call. Two threads may so each make the connection
-        of a stand: the pool keeps one, and both take it. The section is read again
+        of a stand: the pool keeps one, both take it, and the other is closed. The section is read again
         under the second lock: a thread that held it as it was takes the connection of the section as the
         registry holds it by then, as everyone does, and puts away nothing that was made from it. Nor is
         a connection made from a section that changed meanwhile installed under the name: it is closed,
@@ -518,9 +520,9 @@ class Pool:
                 if entry is None and made is not None and made.configured_with(env):
                     entry = self._open[target.name] = Entry(made)
                     made = None
+                if made is not None:  # the section changed since it was made, or another thread's was installed first
+                    made.close()
                 if entry is None:
-                    if made is not None:
-                        made.close()  # made from the section as it was: closed, never installed
                     continue  # made (or taken) from the section as it was: the section is taken again
                 entry.users.add(thread)  # its user until it is over (done), whoever it is
                 if not stand_thread:  # the call's own thread, with a time budget (db_health) or without one

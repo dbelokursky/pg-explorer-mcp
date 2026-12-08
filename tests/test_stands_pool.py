@@ -382,6 +382,46 @@ class TestSectionChangedWhileConnecting:
         assert pool.open_count() == 1
 
 
+class TestBuiltTwice:
+    """Two threads each make the connection of a stand, the password store being slow to answer: the pool keeps one,
+    both take it, and the other is closed. It holds no socket yet, but it is not dropped without a word either."""
+
+    def test_the_connection_the_pool_did_not_keep_is_closed_once(
+        self, registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pool = Pool(registry, {"PGPASSFILE": str(tmp_path / "absent")})
+        first = registry.targets[0]
+        built: list[Counted] = []
+        both = threading.Barrier(2)
+
+        def slowly(env: dict[str, str], counters: db.Counters | None = None) -> Database:
+            database = Counted(env, counters=counters)
+            built.append(database)
+            both.wait(5)  # each thread has made its own before either is installed
+            return database
+
+        monkeypatch.setattr("pg_explorer_mcp.stands.Database", slowly)
+        taken: list[Database] = []
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                taken.append(pool.database(first))
+            finally:
+                pool.done()
+
+        threads = [threading.Thread(target=contextvars.copy_context().run, args=(stand,)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert len(built) == 2
+        kept = next(database for database in built if database.closes == 0)
+        assert [database.closes for database in built if database is not kept] == [1]  # the other one, once
+        assert taken == [kept, kept]  # both threads took the connection the pool kept
+        assert pool.open_count() == 1
+
+
 class SlowSession:
     """What db.py asks of a pg8000 connection whose every statement takes a while: a stand slower than its budget."""
 
