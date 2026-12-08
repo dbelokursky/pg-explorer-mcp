@@ -151,3 +151,52 @@ def test_an_archive_that_does_not_unpack_into_the_one_folder_is_refused(tmp_path
     assert release.check(archive) == [
         "the archive must unpack into the folder pg-explorer-mcp/ alone, not pg-explorer-mcp-1.2.0, run.py"
     ]
+
+
+def test_bump_writes_the_version_everywhere_and_opens_a_new_unreleased(tmp_path: Path) -> None:
+    """Eight files used to be edited by hand, and uv.lock fell out of the instructions: one command now."""
+    root = fake_root(tmp_path, "1.2.0")
+    (root / "README.md").write_text("pg-explorer-mcp 1.2.0 on Python 3.9.6\n", encoding="utf-8")
+    (root / "uv.lock").write_text(
+        '[[package]]\nname = "pg-explorer-mcp"\nversion = "1.2.0"\nsource = { editable = "." }\n', encoding="utf-8"
+    )
+    assert release.bump("1.3.0", root, date="2026-02-02", lock=False) == [
+        "pyproject.toml",
+        "__init__.py",
+        "gigacode-extension.json",
+        "qwen-extension.json",
+        "uv.lock",
+        "README.md",
+        "CHANGELOG.md",
+    ]
+    assert set(release.versions(root).values()) == {"1.3.0"}
+    assert (root / "README.md").read_text(encoding="utf-8") == "pg-explorer-mcp 1.3.0 on Python 3.9.6\n"
+    assert (
+        (root / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .startswith("# Изменения\n\n## Не выпущено\n\n## 1.3.0 — 2026-02-02\n\n- later\n")
+    )
+    assert release.notes("1.3.0", root / "CHANGELOG.md") == "- later\n"
+
+
+def test_bump_refuses_when_the_files_disagree_and_writes_nothing(tmp_path: Path) -> None:
+    root = fake_root(tmp_path, "1.2.0")
+    (root / "qwen-extension.json").write_text('{"name": "pg-explorer-mcp", "version": "1.2.1"}\n', encoding="utf-8")
+    before = {path: (root / path).read_text(encoding="utf-8") for path in release.versions(root)}
+    with pytest.raises(ValueError, match=r"qwen-extension\.json says 1\.2\.1"):
+        release.bump("1.3.0", root, lock=False)
+    assert {path: (root / path).read_text(encoding="utf-8") for path in before} == before
+
+
+def test_bump_refuses_a_version_that_is_not_x_y_z(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"X\.Y\.Z"):
+        release.bump("2.0", fake_root(tmp_path, "1.2.0"), lock=False)
+
+
+def test_the_bump_command_prints_the_files_it_wrote(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert (
+        release.main(["bump", "1.3.0", "--date", "2026-02-02"], fake_root(tmp_path / "one", "1.2.0"), lock=False) == 0
+    )
+    assert "written uv.lock" not in capsys.readouterr().out  # the tree of the tests has no lock
+    assert release.main(["bump", "1.3.0"], fake_root(tmp_path / "two", "1.2.0"), lock=False) == 0
+    assert "written CHANGELOG.md" in capsys.readouterr().out

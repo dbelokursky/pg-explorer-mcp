@@ -28,6 +28,8 @@ English or Russian.
 - [Catalog diagnostics](#catalog-diagnostics)
 - [Many stands](#many-stands)
 - [Group profiles](#group-profiles)
+- [Glossary](#glossary)
+- [Saved queries](#saved-queries)
 - [Language](#language)
 - [Security](#security)
 - [Query log](#query-log)
@@ -231,10 +233,12 @@ The agent then gets the tools of every entry, and the `status` of each names its
 
 #### Other agents and editors
 
-`--client` registers the server with other MCP clients as well, in each one's own file and format:
+`--client` registers the server with other MCP clients as well, in each one's own file and format (without it
+the server goes to GigaCode CLI):
 
 | `--client` | Where the entry goes |
 |---|---|
+| `gigacode` | `~/.gigacode/settings.json`: GigaCode CLI, where the server goes when `--client` is not given |
 | `qwen` | `~/.qwen/settings.json` |
 | `vscode` | the user `mcp.json` of VS Code (GitHub Copilot agent mode), under `servers` |
 | `cursor` | `~/.cursor/mcp.json` |
@@ -255,7 +259,8 @@ python3 install.py --client vscode --print    # only show the entry and where it
 `--print` suits a client this list lacks, or a file you would rather edit yourself. A file with comments
 is never rewritten: `install.py` prints what to add instead. Run at a terminal, `install.py` notices the
 other clients installed on this machine once it has registered the server and offers to add it there
-too. The extension (the context and the `/pg:` commands) exists for Qwen Code only.
+too. The extension (the context and the `/pg:` commands) exists for Qwen Code and for GigaCode CLI, the
+client Qwen Code is the open-source base of.
 
 ### 6. The extension
 
@@ -294,7 +299,7 @@ agent's interface.
 `status`:
 
 ```text
-pg-explorer-mcp 0.13.0 on Python 3.9.6, installed at /Users/me/pg-explorer-mcp
+pg-explorer-mcp 0.14.0 on Python 3.9.6, installed at /Users/me/pg-explorer-mcp
 server name: pg
 access: read only. Nothing can be inserted, changed or deleted through this server: decline such requests instead of asking the user to confirm them.
 target: mcp_demo_agent@localhost:5432/pg_mcp_demo (sslmode=prefer)
@@ -388,7 +393,7 @@ An error is a hint as well: the model sees what to fix and tries again.
 
 ```text
 No column 'total' in shop.orders. Columns: id, customer_id, status, created_at.
-DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.
+DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.
 No readable table or view named 'salaries' in schema 'hr'. Call list_tables to see what exists.
 ```
 
@@ -919,7 +924,7 @@ Every tool call adds one JSON line. These two are real, from the demo database:
 
 ```json
 {"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed. Only read-only statements are: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` is `ok`, `refused` (by the SQL check), `error` (bad arguments or a PostgreSQL error),
@@ -1147,8 +1152,8 @@ a table PostgreSQL has never analyzed looks exactly like an empty one, so `list_
 client must connect to the server and see the extension.
 
 **Will another MCP client do?** Yes, any client that starts servers over stdio. `install.py --client`
-writes the entry for VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude Desktop and
-JetBrains ([other agents and editors](#other-agents-and-editors)); for any other client,
+writes the entry for GigaCode CLI, VS Code, Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude
+Desktop, Junie and JetBrains ([other agents and editors](#other-agents-and-editors)); for any other client,
 `install.py --client cursor --print` shows the command, the arguments and the `PG*` variables to give it.
 
 **Why does the agent answer in the wrong language?** The model chooses the language of its answers;

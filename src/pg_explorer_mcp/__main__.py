@@ -12,7 +12,7 @@ import os
 import sys
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from . import environment, i18n
 from .budget import budget_from_env
@@ -61,37 +61,9 @@ def main(
     name = env.get("PG_EXPLORER_MCP_NAME", "").strip() or DEFAULT_NAME
     # Many stands only when PG_EXPLORER_MCP_STANDS asks and the registry has some; otherwise the PG* settings.
     glossary, saved, registry = _surroundings(env, warnings)
-    connections: Database | Pool
-    if registry is not None and registry.targets:
-        connections = Pool(registry, env, _whole(env, "PG_EXPLORER_MCP_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS))
-        query_log = QueryLog.from_env(env, connections)
-        tools = build_stand_tools(
-            connections,
-            INSTALL_DIR,
-            budget=budget_from_env(env),
-            profile=profile,
-            warnings=warnings,
-            query_log=query_log,
-            name=name,
-            glossary=glossary,
-            saved=saved,
-        )
-        server = Server(tools, instructions=i18n.t("server.instructions") + " " + i18n.t("stands.instructions"))
-    else:
-        connections = Database(env)
-        query_log = QueryLog.from_env(env, connections)
-        tools = build_tools(
-            connections,
-            INSTALL_DIR,
-            budget=budget_from_env(env),
-            profile=profile,
-            warnings=warnings,
-            query_log=query_log,
-            name=name,
-            glossary=glossary,
-            saved=saved,
-        )
-        server = Server(tools)
+    connections, server = compose(
+        env, registry=registry, profile=profile, name=name, warnings=warnings, glossary=glossary, saved=saved
+    )
     try:
         for line in _lines(source):
             if not line.strip():
@@ -109,6 +81,45 @@ def main(
     return 0
 
 
+def compose(
+    env: Mapping[str, str],
+    *,
+    registry: Registry | None,
+    profile: str,
+    name: str,
+    warnings: list[str],
+    glossary: Glossary,
+    saved: SavedQueries,
+) -> tuple[Database | Pool, Server]:
+    """The server over its connections: the one place that decides between many stands and one database.
+
+    A registry with stands makes a Pool of them and the tools of a server with stands, under the
+    instructions of both; anything else makes one Database on the PG* settings with the single-database
+    tools. The two differ in that alone: the budget, the profile, the warnings, the query log, the name,
+    the glossary and the saved queries go to the tools the same way. The caller closes the connections.
+    """
+    connections: Database | Pool
+    if registry is not None and registry.targets:
+        connections = Pool(registry, env, _whole(env, "PG_EXPLORER_MCP_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS))
+    else:
+        connections = Database(env)
+    options: dict[str, Any] = {
+        "budget": budget_from_env(env),
+        "profile": profile,
+        "warnings": warnings,
+        "query_log": QueryLog.from_env(env, connections),
+        "name": name,
+        "glossary": glossary,
+        "saved": saved,
+    }
+    if isinstance(connections, Pool):
+        tools = build_stand_tools(connections, INSTALL_DIR, **options)
+        return connections, Server(
+            tools, instructions=i18n.t("server.instructions") + " " + i18n.t("stands.instructions")
+        )
+    return connections, Server(build_tools(connections, INSTALL_DIR, **options))
+
+
 def _surroundings(env: Mapping[str, str], warnings: list[str]) -> tuple[Glossary, SavedQueries, Registry | None]:
     """The glossary, the saved queries and the stands registry; the registry's warnings are already in the list.
 
@@ -122,8 +133,9 @@ def _surroundings(env: Mapping[str, str], warnings: list[str]) -> tuple[Glossary
 
 
 def _whole(env: Mapping[str, str], variable: str, default: int) -> int:
-    raw = env.get(variable, "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+    """A whole-number setting of the entry; a wrong, zero or negative one takes the default in silence."""
+    value = environment.whole(env, variable)
+    return value if value is not None and value > 0 else default
 
 
 def _lines(source: BinaryIO) -> Iterator[bytes]:

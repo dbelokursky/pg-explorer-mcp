@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import _path
 import agent_eval
 import demo
 import pytest
@@ -25,6 +26,12 @@ BY_NAME = {scenario.name: scenario for scenario in (*agent_eval.SCENARIOS, *agen
 BASE_URL = "http://box:11434/v1"
 PASSWORD = r"de:m\o"  # noqa: S105 (a colon and a backslash, which the password file escapes)
 EVAL_IT_PASSWORD = "eval-it"  # noqa: S105 (the throwaway role of the copy test)
+
+
+def test_the_scripts_find_the_package_by_themselves() -> None:
+    """agent_eval used to get sys.path from importing demo first: scripts/_path.py is the contract now."""
+    assert str(_path.ROOT / "src") in sys.path
+    assert str(_path.ROOT / "src" / "pg_explorer_mcp" / "_vendor") in sys.path
 
 
 def line(tool: str, arguments: dict[str, Any], outcome: str = "ok", **more: Any) -> str:

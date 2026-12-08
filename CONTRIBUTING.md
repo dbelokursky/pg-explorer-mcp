@@ -23,11 +23,12 @@ uvx pre-commit install
 | Команда | Что делает |
 |---|---|
 | `uv run pytest` | тесты; интеграционные без базы пропускаются |
-| `uv run pytest --cov` | тесты с покрытием по веткам; порог 95% задан в `pyproject.toml` |
+| `uv run pytest --cov` | тесты с покрытием по веткам пакета, `install.py` и `run.py`; порог 95% задан в `pyproject.toml` и берётся только с интеграционными тестами — с Docker или `PG_EXPLORER_MCP_IT=1`, как в CI; без базы выходит около 94,9% |
 | `uv run ruff check --fix` | линтер с автоисправлениями |
 | `uv run ruff format` | форматирование |
 | `uv run mypy` | проверка типов в режиме strict |
 | `uv run python scripts/check_vendor.py` | целостность `src/pg_explorer_mcp/_vendor` и его манифест `requirements.txt` |
+| `uv run python scripts/update_vendor.py [name==version …]` | новые версии в `_vendor` из проверенных по SHA-256 wheel-файлов PyPI (`--dry-run` — только сверить) |
 | `python3 scripts/client_smoke.py --qwen "$(command -v qwen)"` | проверка в настоящем клиенте, Qwen Code (`npm install -g @qwen-code/qwen-code`), по переменным `PG*`; модель не нужна |
 | `python3 scripts/querylog_report.py <журнал> [--since ДАТА] [--until ДАТА] [--by user\|tool\|stand\|day] [--format text\|json\|csv]` | сводка по журналу запросов (`PG_EXPLORER_MCP_QUERY_LOG`) для администратора группы: вызовы по инструментам, пользователям и стендам, медиана и 95-й процентиль, самые долгие и отклонённые проверкой SQL запросы; база не нужна |
 | `python3 scripts/agent_eval.py` | прогон типовых вопросов через настоящую модель на демо-базе: какие инструменты она вызвала и что ответила; нужны Ollama с моделью и Qwen Code, см. ниже |
@@ -65,15 +66,16 @@ TLS-прослойку со своим сертификатом, самому с
 `password store (Linux keyring)`: настоящий `secret-tool` против gnome-keyring на своей D-Bus-сессии с
 пустым паролем; локально тот же тест включается `PG_EXPLORER_MCP_TEST_KEYRING=1` на Linux-десктопе.
 
-CI гоняет то же самое, но на PR — сокращённый набор, а на push в `develop` и `main` и ночью на
-`develop` — полный. На PR: линтеры и типы, тесты на Linux и Windows под Python 3.9 и 3.14,
+CI гоняет то же самое, но на PR — сокращённый набор, а полный — ночью по расписанию на `develop` и при push в
+`develop` или `main` от человека: слияния, которые автослияние делает встроенным токеном workflow, — это push от
+`github-actions[bot]`, и они не запускают ничего. На практике полный набор — это ночной прогон. На PR: линтеры и типы,
+wheel, собранный и установленный в пустое окружение (джоба `package`), тесты на Linux и Windows под Python 3.9 и 3.14,
 интеграционные тесты на PostgreSQL 13, 16 (покрытие) и 18, интеграционные тесты на Windows с
 PostgreSQL 17, проверка в Qwen Code и загрузка выгрузки для pgAdmin в настоящий pgAdmin (Docker-образ
 `dpage/pgadmin4`); сборка архива из `release.yml` — только если менялось то, из чего он собирается. В
 полном наборе к этому добавляются macOS под обоими Python и PostgreSQL 14, 15 и 17. Репозиторий
 публичный, минуты Actions бесплатны, но macOS-раннеры подолгу стоят в очереди, а GitHub отменяет их
-задачи, когда раннеров нет, поэтому macOS только в полном наборе. Ночной прогон нужен потому, что
-слияние, которое автослияние сделало встроенным токеном workflow, push-прогона не запускает. Расписание
+задачи, когда раннеров нет, поэтому macOS только в полном наборе. Расписание
 и ручной запуск (`gh workflow run tests.yml --ref develop`) GitHub берёт из ветки по умолчанию, `main`:
 ночной прогон сам переключается на `develop`, а заработает, когда выпуск принесёт `tests.yml` в `main`.
 Поэтому Python джоба pgAdmin живёт в `scripts/pgadmin_check.py`, а не в самом `tests.yml`: скрипт берётся из
@@ -82,9 +84,12 @@ PostgreSQL 17, проверка в Qwen Code и загрузка выгрузк�
 
 Еженедельный `audit.yml` проверяет `uv.lock` через pip-audit на Python 3.9, 3.10 и 3.14: часть пакетов
 в lock записана по версиям Python, а pip-audit смотрит на версии того интерпретатора, на котором запущен.
-Запустить руками на ветке: `gh workflow run audit.yml --ref <ветка>`. Ветка 3.9 держит восемь известных
-дыр, которым на 3.9 нет исправления (исправленные релизы требуют 3.10): они перечислены в `audit.yml` по ID,
-и только они; новая находка красит прогон.
+Расписание GitHub берёт из `main`, где лежат выпуски, поэтому недельный прогон сам переключается на
+`develop`: проверяет lock той ветки, куда Dependabot открывает свои PR (`.github/dependabot.yml`), а не
+отстающий lock `main`. Это заработает, когда выпуск принесёт `audit.yml` в `main`; до тех пор по расписанию
+проверяется lock `main`. Запустить руками на ветке: `gh workflow run audit.yml --ref <ветка>`. Ветка 3.9 держит
+восемь известных дыр, которым на 3.9 нет исправления (исправленные релизы требуют 3.10): они перечислены в
+`audit.yml` по ID, и только они; новая находка красит прогон.
 
 ## Проверка в клиенте
 
@@ -144,9 +149,11 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 
 ## Выпуск
 
-1. Ветка `release/X.Y.Z` от `develop`: новая версия в `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`,
-   обоих манифестах расширения и в примере `status` обоих README, раздел «Не выпущено» в `CHANGELOG.md`
-   становится `## X.Y.Z — дата`. `python3 scripts/release.py version` печатает версию, когда все файлы согласны.
+1. Ветка `release/X.Y.Z` от `develop`: `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]` пишет новую
+   версию в `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, оба манифеста расширения, `uv.lock` (затем
+   `uv lock`) и в пример `status` обоих README, а раздел «Не выпущено» в `CHANGELOG.md` становится
+   `## X.Y.Z — дата`, и сверху открывается новый пустой «Не выпущено». `python3 scripts/release.py version`
+   печатает версию, когда все файлы согласны.
 2. PR в `develop`, затем PR `develop` → `main`. Если с прошлого выпуска менялась выгрузка в
    инструменты БД (`src/pg_explorer_mcp/exports.py`), откройте её результат в DataGrip и в VS Code с
    расширениями PostgreSQL и SQLTools на машине, где они есть: CI проверяет только psql и pgAdmin.
@@ -158,9 +165,12 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 `.gitattributes`), распаковывает архив и запускает из него `install.py --check` без базы
 (`scripts/release.py check`), считает `SHA256SUMS` и публикует GitHub Release с заметками из раздела
 этой версии в `CHANGELOG.md`. Так pg-explorer-mcp берут пользователи без git (README, шаг 1). Та же сборка с
-проверкой, но без публикации, идёт в каждом PR и при ручном запуске — `gh workflow run release.yml
---ref <ветка>` (флаг `build_only` включён по умолчанию; снимать его есть смысл только на теге, чтобы
-опубликовать выпуск повторно); архив остаётся в артефактах запуска. По имени файла GitHub находит для
+проверкой, но без публикации, идёт не в каждом PR, а в том, который меняет то, из чего собирается архив или чем
+он проверяется, — фильтр `pull_request: paths:` в `release.yml`: `.github/workflows/release.yml`, `.gitattributes`,
+`scripts/release.py`, `tests/test_release.py`, `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`,
+`gigacode-extension.json`, `qwen-extension.json`, `CHANGELOG.md`, `install.py`, `run.py`. При ручном запуске —
+`gh workflow run release.yml --ref <ветка>` (флаг `build_only` включён по умолчанию; снимать его есть смысл
+только на теге, чтобы опубликовать выпуск повторно); архив остаётся в артефактах запуска. По имени файла GitHub находит для
 ручного запуска только workflow из `main`; пока его там нет, подойдёт числовой id из
 `gh api repos/dbelokursky/pg-explorer-mcp/actions/workflows`:
 `gh api -X POST repos/dbelokursky/pg-explorer-mcp/actions/workflows/<id>/dispatches -f ref=<ветка> -f 'inputs[build_only]=true'`.
@@ -173,7 +183,7 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 | `src/pg_explorer_mcp/_vendor/` | pg8000 и его зависимости на чистом Python, как их выпустили на PyPI |
 | `run.py` | запуск из клона репозитория: `python -I run.py` |
 | `install.py` | регистрация сервера в настройках агента |
-| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` |
+| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` и в `install_helpers.py` (что делят тесты `install.py`) |
 | `scripts/` | служебные скрипты разработки |
 | `docs/adr/` | принятые решения и их причины |
 
@@ -193,14 +203,16 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
   `develop` с macOS; его запускает слияние от имени владельца — автослияние, включённое сразу
   после открытия PR (`gh pr merge --auto --merge`), или секрет `AUTOMERGE_TOKEN` с личным токеном
   владельца (права на содержимое и PR этого репозитория).
-- **Тексты на двух языках.** Всё, что читают модель и пользователь, — в `src/pg_explorer_mcp/i18n.py`,
-  по ключу в каждом из словарей `EN` и `RU`; в коде — только `t("ключ")` или `plural("ключ", n)`.
+- **Тексты на двух языках.** Всё, что читают модель и пользователь, — в `src/pg_explorer_mcp/texts/`,
+  по файлу на домен (первое слово ключа: `health.*` — в `health.py`, `install.*` — в `install.py`),
+  по ключу в каждом из словарей `EN` и `RU`; `i18n.py` их собирает и раздаёт, в коде — только
+  `t("ключ")` или `plural("ключ", n)`.
   `tests/test_i18n.py` сверяет ключи, формы множественного числа и плейсхолдеры. Журнал и ошибки
   JSON-RPC остаются английскими (ADR 0004).
 - **Версия в нескольких файлах.** `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, оба манифеста
   расширения, заголовок в `CHANGELOG.md` и пример `status` в обоих README; за совпадением следит
   `tests/test_version.py`, а тег выпуска `vX.Y.Z` сверяет с ними `scripts/release.py`.
-- **ruff одной версии.** Хук pre-commit берёт его из `rev` в `.pre-commit-config.yaml`, CI — из
-  `uv.lock`, а Dependabot обновляет только lock; за совпадением следит `tests/test_tool_versions.py`.
+- **ruff одной версии.** Хук pre-commit и CI берут его из окружения проекта (`uv run ruff`), то есть из
+  `uv.lock`; Dependabot обновляет lock, и его PR вливается сам, как любой другой.
 - **Почему так.** Решения про стек и инструменты описаны в [docs/adr/](docs/adr/); прежде чем
   менять принятое, допишите новый ADR.

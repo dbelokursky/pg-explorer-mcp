@@ -9,8 +9,19 @@ import pytest
 
 from pg_explorer_mcp import tools
 from pg_explorer_mcp.db import Database, DatabaseUnavailableError, QueryFailedError
-from pg_explorer_mcp.tools import PROFILES, SEARCH_LIMIT, Tool, ToolError, build_tools, missing_table_hint, query_hint
-from tests.helpers import ROOT
+from pg_explorer_mcp.tools import (
+    FIND_RELATION_SQL,
+    PROFILES,
+    REFERENCED_BY_LIMIT,
+    REFERENCED_BY_SQL,
+    SEARCH_LIMIT,
+    Tool,
+    ToolError,
+    build_tools,
+    missing_table_hint,
+    query_hint,
+)
+from tests.helpers import ROOT, by_name
 
 TABLE = ("sales", "orders", "r", 1200, "Заказы клиентов", None, None, None, None)
 COLUMN = ("sales", "orders", "r", None, None, "customer_id", "integer", True, "Покупатель")
@@ -33,6 +44,37 @@ class CannedDatabase(Database):
 def search(db: Database, **arguments: object) -> list[str]:
     tool = {tool.name: tool for tool in build_tools(db, str(ROOT))}["search_schema"]
     return tool.call(arguments).splitlines()
+
+
+class KeyedDatabase(Database):
+    """Answers each catalog query with its own rows, as describe_table asks for one after another."""
+
+    def __init__(self, answers: dict[str, list[Sequence[Any]]]) -> None:
+        super().__init__({"PGPORT": "not-a-number"})
+        self.answers = answers
+        self.limits: list[int | None] = []
+
+    def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
+        self.limits.append(params.get("limit"))
+        return self.answers.get(sql, [])
+
+
+def test_describe_table_says_when_more_tables_reference_it_than_it_lists() -> None:
+    """list_tables says "... more"; the referencing tables were cut at their limit in silence."""
+    db = KeyedDatabase(
+        {
+            FIND_RELATION_SQL: [(7, "public", "orders", "r", 1200, None)],
+            REFERENCED_BY_SQL: [
+                (f"src{number}", "FOREIGN KEY (order_id) REFERENCES orders(id)")
+                for number in range(REFERENCED_BY_LIMIT + 1)
+            ],
+        }
+    )
+    tool = {tool.name: tool for tool in build_tools(db, str(ROOT))}["describe_table"]
+    lines = tool.call({"table": "orders"}).splitlines()
+    assert sum(line.startswith("  src") for line in lines) == REFERENCED_BY_LIMIT
+    assert lines[-1] == f"... more than {REFERENCED_BY_LIMIT} referencing tables"
+    assert REFERENCED_BY_LIMIT + 1 in db.limits  # one row more is asked for, to know that there are more
 
 
 def test_every_profile_can_search_because_it_shows_no_data() -> None:
@@ -92,6 +134,41 @@ def test_nothing_found_is_an_answer_not_an_error() -> None:
 def test_bad_arguments_are_explained(arguments: dict[str, object], message: str) -> None:
     with pytest.raises(ToolError, match=message):
         search(CannedDatabase([]), **arguments)
+
+
+LIST_ALL = "schema must be a string with the name of a schema; omit it to list all schemas"
+SEARCH_ALL = "schema must be a string with the name of a schema; omit it to search every schema"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message", "asked"),
+    [
+        ("list_tables", {"schema": 5}, LIST_ALL, 0),
+        ("db_health", {"schema": 5}, LIST_ALL, 0),
+        ("search_schema", {"text": "order", "schema": 5}, SEARCH_ALL, 0),
+        ("describe_table", {"table": "orders", "schema": 5}, SEARCH_ALL, 0),
+        ("sample_rows", {"table": "orders", "schema": 5}, SEARCH_ALL, 0),
+        ("schema_diagram", {"schema": 5}, "Pass schema to draw a schema, or table to draw a table", 1),
+    ],
+)
+def test_a_schema_that_is_not_a_string_is_refused_the_same_way_by_every_tool(
+    tool: str, arguments: dict[str, object], message: str, asked: int
+) -> None:
+    """The check was written four times; schema_of is the one seam, with the text each tool chooses for it."""
+    db = CannedDatabase([])
+    with pytest.raises(ToolError, match=message):
+        by_name(build_tools(db, str(ROOT)))[tool].call(arguments)
+    assert len(db.params) == asked  # the diagram alone asks for the schemas to name, as it did
+
+
+def test_a_schema_is_read_without_spaces_or_quotes_and_a_blank_one_as_left_out() -> None:
+    assert tools.schema_of(' "Sales" ') == "Sales"
+    assert [tools.schema_of(value) for value in (None, "", " ", '"')] == [None, None, None, None]
+    with pytest.raises(ToolError, match=SEARCH_ALL):
+        tools.schema_of(5, "error.schema_search")
+    with pytest.raises(ToolError, match=r"^database must be a string with the name of a database"):
+        tools.database_of(5)
+    assert (tools.database_of(" Shop "), tools.database_of("")) == ("Shop", None)
 
 
 @pytest.mark.usefixtures("russian")

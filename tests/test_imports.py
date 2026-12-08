@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 import pytest
 
-from pg_explorer_mcp import exports, imports, passwords, user_files
+from pg_explorer_mcp import exports, i18n, imports, passwords, user_files
 from pg_explorer_mcp.aes import encrypt_cbc
 from pg_explorer_mcp.imports import (
     Connection,
@@ -618,6 +618,32 @@ class TestDataGrip:
         (idea / "dataSources.local.xml").write_text("<project", encoding="utf-8")
         with pytest.raises(ImportRefusedError, match=r"cannot read .*dataSources\.local\.xml"):
             read_datagrip(tmp_path)
+
+    def test_every_folder_found_is_read_and_a_broken_one_is_named_and_left_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One call reads the JetBrains side of the import: the lines come back for install.py to print, in order."""
+        monkeypatch.setattr(sys, "platform", "linux")
+        env = {"XDG_CONFIG_HOME": str(tmp_path / "config")}
+        assert imports.read_jetbrains(env, tmp_path) == (None, [i18n.t("import.no_datagrip")])
+        orders = [data_source("orders", "jdbc:postgresql://db/orders", uuid="u1", user="billing")]
+        shop = datagrip_files(tmp_path / "DataGripProjects" / "shop" / ".idea", orders)
+        broken = tmp_path / "DataGripProjects" / "old" / ".idea"
+        broken.mkdir(parents=True)
+        (broken / "dataSources.xml").write_text("<project", encoding="utf-8")
+        connections, lines = imports.read_jetbrains(env, tmp_path)
+        assert [connection.name for connection in connections or []] == ["orders"]
+        assert lines[0] == f"reading {broken}"  # the projects in the order of their folders
+        assert lines[1].startswith(f"cannot read {broken / 'dataSources.xml'}")
+        assert lines[2:] == [f"reading {shop}"]
+
+
+def test_the_password_is_in_no_repr() -> None:
+    """A repr ends up in a failing assert or a debugger: the password stays out of it."""
+    connection = imports.Connection("DBeaver", "shop", "x", "db", "5432", "orders", "billing", "m0ved-secret")
+    assert "m0ved-secret" not in repr(connection)
+    plan = imports.plan([connection], imports.compile_pattern(imports.DEFAULT_STAND_PATTERN))
+    assert "m0ved-secret" not in repr(plan)
 
 
 @pytest.mark.parametrize(

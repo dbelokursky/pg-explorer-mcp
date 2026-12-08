@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 
+from .environment import whole
 from .i18n import t
 
 log = logging.getLogger(__name__)
@@ -76,9 +77,8 @@ def budget_from_env(env: Mapping[str, str]) -> int:
     raw = env.get("PG_EXPLORER_MCP_MAX_RESPONSE_CHARS")
     if not raw:
         return DEFAULT_BUDGET
-    try:
-        value = int(raw)
-    except ValueError:
+    value = whole(env, "PG_EXPLORER_MCP_MAX_RESPONSE_CHARS")
+    if value is None:
         log.warning("PG_EXPLORER_MCP_MAX_RESPONSE_CHARS=%r is not a number, using %d", raw, DEFAULT_BUDGET)
         return DEFAULT_BUDGET
     return max(value, MIN_BUDGET)

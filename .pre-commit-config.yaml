@@ -1,5 +1,6 @@
 # Install once with `uvx pre-commit install`; the hooks then run on every commit.
-# CI runs the same checks (see .github/workflows/tests.yml), so skipping them only delays the bad news.
+# CI runs the same checks (see .github/workflows/tests.yml): the hygiene hooks through pre-commit, and
+# ruff and mypy as steps of their own, so skipping them only delays the bad news.
 exclude: ^src/pg_explorer_mcp/_vendor/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -13,14 +14,21 @@ repos:
       - id: check-toml
       - id: check-json
       - id: check-merge-conflict
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.5  # the same version uv.lock pins for CI; tests/test_tool_versions.py keeps it so
-    hooks:
-      - id: ruff-check
-        args: [--fix]
-      - id: ruff-format
   - repo: local
     hooks:
+      # ruff and mypy come from the project's environment, that is from uv.lock: one version for the hooks
+      # and for CI, and Dependabot's pull request on ruff is green by itself, with no rev to keep in step.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check
+        args: [--fix]
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format
+        language: system
+        types: [python]
       - id: mypy
         name: mypy
         entry: uv run mypy

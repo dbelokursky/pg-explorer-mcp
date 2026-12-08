@@ -1,10 +1,11 @@
+"""install.py: the server entry, the registration in a client, the check, the print; the other commands
+have a file each: test_install_import, test_install_export, test_install_password, test_install_lock."""
+
 from __future__ import annotations
 
-import getpass
+import io
 import json
 import os
-import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,22 +13,16 @@ from pathlib import Path
 import pytest
 
 import install
-from pg_explorer_mcp import clients, exports, i18n, imports, passwords, user_files
+from pg_explorer_mcp import clients
 from pg_explorer_mcp.protocol import SUPPORTED_PROTOCOL_VERSIONS
 from pg_explorer_mcp.stands import registry_files
-from tests.helpers import ROOT, Memory
-from tests.test_imports import data_source, datagrip_files, dbeaver_workspace, postgres, ssh_configs, ssh_properties
-
-ENTRY = {"command": "/usr/bin/python3", "args": ["-I", "/opt/pg-explorer-mcp/run.py"]}
-
-
-@pytest.fixture
-def settings_path(tmp_path: Path) -> Path:
-    return tmp_path / ".gigacode" / "settings.json"
-
-
-def read(path: Path) -> object:
-    return json.loads(path.read_text(encoding="utf-8"))
+from tests.helpers import ROOT
+from tests.install_helpers import (
+    ENTRY,
+    isolated,
+    read,
+    use_env,
+)
 
 
 def test_creates_the_settings_file_when_there_is_none(settings_path: Path) -> None:
@@ -48,13 +43,77 @@ def test_keeps_other_settings_and_servers_and_backs_up_the_old_file(settings_pat
     assert len(list(settings_path.parent.glob("settings.json.bak-*"))) == 1
 
 
-def test_refuses_to_rewrite_settings_it_cannot_parse(settings_path: Path) -> None:
+def test_refuses_to_rewrite_settings_it_cannot_parse(settings_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     settings_path.parent.mkdir()
     original = '{\n  // comments are allowed by the agent, not by json\n  "theme": "dark"\n}\n'
     settings_path.write_text(original, encoding="utf-8")
-    with pytest.raises(SystemExit, match='"pg"'):
-        install.register(str(settings_path), ENTRY)
+    assert install.register(str(settings_path), ENTRY) is False
+    out = capsys.readouterr().out
+    assert f"{settings_path} is not plain JSON" in out
+    assert json.loads(out.partition("\n")[2]) == {"mcpServers": {"pg": ENTRY}}  # the text to add by hand
     assert settings_path.read_text(encoding="utf-8") == original
+    assert [child.name for child in settings_path.parent.iterdir()] == ["settings.json"]  # no dated copy
+
+
+def test_a_settings_file_in_utf16_is_left_alone_with_the_text_to_add_not_a_traceback(
+    settings_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """What PowerShell's > writes. Both roads died on it: register with a UnicodeDecodeError traceback."""
+    utf16 = '{\n  "mcpServers": {}\n}\n'.encode("utf-16")
+    settings_path.parent.mkdir()
+    settings_path.write_bytes(utf16)
+    assert install.register(str(settings_path), ENTRY) is False
+    out = capsys.readouterr().out
+    assert f"{settings_path} is not plain JSON" in out
+    assert json.loads(out.partition("\n")[2]) == {"mcpServers": {"pg": ENTRY}}
+    assert settings_path.read_bytes() == utf16
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    for client, where in (("gigacode", ".gigacode"), ("qwen", ".qwen"), ("cursor", ".cursor")):
+        path = tmp_path / where / ("mcp.json" if client == "cursor" else "settings.json")
+        path.parent.mkdir(parents=True, exist_ok=True)  # the fixture's .gigacode is there already
+        path.write_bytes(utf16)
+        assert install.install_into(client, "pg", install.server_entry()) is False
+        out = capsys.readouterr().out
+        assert f"{path} is not plain JSON" in out
+        assert json.loads(out.partition("\n")[2])["mcpServers"]["pg"]["args"] == ["-I", install.RUN_PY]
+        assert path.read_bytes() == utf16
+        assert [child.name for child in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ENTRY,
+        {**ENTRY, "env": {"PGHOST": "db.example"}},
+        {**ENTRY, "env": {"PGHOST": "db.example"}, "timeout": 30000},  # what server_entry() gives
+    ],
+    ids=["without env", "with env", "with env and timeout"],
+)
+def test_the_file_holds_the_entry_exactly_as_it_is(settings_path: Path, entry: dict[str, object]) -> None:
+    assert install.register(str(settings_path), entry) is True
+    assert read(settings_path) == {"mcpServers": {"pg": entry}}
+
+
+def test_the_other_clients_are_registered_past_one_whose_settings_are_broken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A broken ~/.qwen/settings.json ended the whole run with SystemExit before Cursor was registered."""
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    (tmp_path / ".qwen").mkdir()
+    (tmp_path / ".qwen" / "settings.json").write_text("{ /* commented */ }", encoding="utf-8")
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), "y")[1])
+    install.offer_clients("pg", install.server_entry(), besides="gigacode")
+    out = capsys.readouterr().out
+    assert f"{tmp_path / '.qwen' / 'settings.json'} is not plain JSON" in out
+    assert (tmp_path / ".qwen" / "settings.json").read_text(encoding="utf-8") == "{ /* commented */ }"
+    assert set(json.loads((tmp_path / ".cursor" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]) == {"pg"}
 
 
 def test_entry_runs_this_interpreter_isolated_and_never_copies_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,13 +142,6 @@ def test_old_setting_names_of_the_shell_go_into_the_entry_under_the_new_ones(mon
     assert env["PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS"] == "5000"
     assert env["PG_EXPLORER_MCP_PROFILE"] == "analyst"
     assert [name for name in env if name.startswith("PG_MCP_")] == []
-
-
-def use_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str], home: Path) -> None:
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
 
 
 def test_check_starts_the_server_and_reports_an_unreachable_database(
@@ -268,288 +320,6 @@ def test_names_that_would_not_make_a_clean_entry_are_refused(name: str, capsys: 
     assert "cannot be a server name" in capsys.readouterr().err
 
 
-def dbeaver_folder(tmp_path: Path) -> Path:
-    """A DBeaver workspace with two stands, written the way DBeaver writes it."""
-    return dbeaver_workspace(
-        tmp_path / ".dbeaver",
-        {
-            "pg-1": postgres("orders", "dev7-db.example", "orders", folder="Stands/dev7"),
-            "pg-2": postgres("IFT2 shop", "ift2-db.example", "shop", user="shop"),
-        },
-        {"pg-1": {"user": "billing", "password": "s3cret"}, "pg-2": {"user": "shop", "password": "pw"}},
-    )
-
-
-def test_import_previews_and_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    assert install.main(["import", "dbeaver", "--workspace", str(dbeaver_folder(tmp_path)), "--lang", "en"]) == 0
-    out = capsys.readouterr().out
-    assert "2 connections go into" in out
-    assert "[dev7.orders.billing]  dev7-db.example:5432" in out
-    assert "This was a preview, nothing was written." in out
-    assert "s3cret" not in out
-    assert "pw" not in out.replace("pg-explorer-mcp", "")
-    assert not (tmp_path / "stands.conf").exists()
-    assert not (tmp_path / "pgpass").exists()
-
-
-def test_import_write_registers_pg_stands_next_to_pg(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    own_password_store: Memory,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    offers: list[dict[str, object]] = []
-    monkeypatch.setattr(install, "offer_export", lambda **kwargs: offers.append(kwargs))
-    assert install.main(["--client", "qwen"]) == 1  # the plain entry: its database is unreachable
-    argv = [
-        "import",
-        "dbeaver",
-        "--workspace",
-        str(dbeaver_folder(tmp_path)),
-        "--write",
-        "--client",
-        "qwen",
-        "--lang",
-        "en",
-    ]
-    assert install.main(argv) == 0  # the stands are found, which is all the check asks of a stands entry
-    out = capsys.readouterr().out
-    assert "stands: 2 (dev7, ift2), connections in the registry: 2" in out
-    assert "2 passwords are in the password store (the memory of the tests)" in out
-    assert "s3cret" not in out
-    assert own_password_store.text.splitlines() == [
-        "dev7-db.example:5432:orders:billing:s3cret",
-        "ift2-db.example:5432:shop:shop:pw",
-    ]
-    assert not (tmp_path / "pgpass").exists()  # the import writes no file of passwords (ADR 0012)
-    settings = read(tmp_path / ".qwen" / "settings.json")
-    assert isinstance(settings, dict)
-    servers = settings["mcpServers"]
-    assert set(servers) == {"pg", "pg-stands"}
-    assert servers["pg-stands"]["env"]["PG_EXPLORER_MCP_STANDS"] == "*"
-    assert "PG_EXPLORER_MCP_STANDS" not in servers["pg"]["env"]
-    assert offers == [{}, {"besides": "dbeaver"}]  # the stands are in DBeaver already
-
-
-def test_import_write_refuses_to_lose_the_passwords_where_there_is_no_store(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    own_password_store: Memory,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setattr(install, "offer_export", lambda **_kwargs: None)
-    passwords.use(None)
-    argv = ["import", "dbeaver", "--workspace", str(dbeaver_folder(tmp_path)), "--write", "--lang", "en"]
-    assert install.main(argv) == 1
-    assert "the passwords of the import would go nowhere: nothing was written" in capsys.readouterr().out
-    assert not (tmp_path / "stands.conf").exists()
-    assert own_password_store.text == ""
-
-
-def test_import_pg_service_needs_a_file_and_dbeaver_a_workspace(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    assert install.main(["import", "pg-service", "--lang", "en"]) == 2
-    assert "pg-service needs the file" in capsys.readouterr().out
-    assert install.main(["import", "dbeaver", "--lang", "en"]) == 2  # HOME is empty here
-    assert "were not found on this machine" in capsys.readouterr().out
-    assert install.main(["import", "dbeaver", "--workspace", str(tmp_path), "--lang", "en"]) == 1
-    assert "cannot read" in capsys.readouterr().out
-    assert (
-        install.main(
-            ["import", "dbeaver", "--workspace", str(dbeaver_folder(tmp_path)), "--stand-pattern", "(x", "--lang", "en"]
-        )
-        == 1
-    )
-    assert "not a regular expression" in capsys.readouterr().out
-
-
-def test_import_datagrip_reads_the_ides_their_projects_and_the_project_named(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setattr(sys, "platform", "darwin")  # the settings of the IDEs: ~/Library/Application Support
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    assert install.main(["import", "datagrip", "--lang", "en"]) == 2  # HOME is empty here
-    assert "pass --project with the folder of the project" in capsys.readouterr().out
-    options = tmp_path / "Library" / "Application Support" / "JetBrains" / "IntelliJIdea2026.2" / "options"
-    orders = data_source("orders on dev7", "jdbc:postgresql://dev7-db.example/orders", uuid="u1", user="billing")
-    datagrip_files(options, [orders], application=True)
-    shop = tmp_path / "IdeaProjects" / "shop"
-    tunnelled = data_source(
-        "IFT3", "jdbc:postgresql://localhost/shop", uuid="u3", user="shop", ssh=ssh_properties("c1")
-    )  # its SSH configuration is one the IDE shares between projects
-    datagrip_files(
-        shop / ".idea", [data_source("IFT2", "jdbc:postgresql://ift2-db:6432/shop", uuid="u2", user="shop"), tunnelled]
-    )
-    ssh_configs(options, {"c1": "bastion.example:22"}, application=True)
-    broken = tmp_path / "DataGripProjects" / "old" / ".idea"
-    broken.mkdir(parents=True)
-    (broken / "dataSources.xml").write_text("<project", encoding="utf-8")
-    assert install.main(["import", "datagrip", "--project", str(shop), "--lang", "en"]) == 0
-    out = capsys.readouterr().out
-    assert f"reading {shop / '.idea'}\nreading {broken}\ncannot read {broken / 'dataSources.xml'}" in out
-    assert f"reading {options}\n2 connections go into" in out  # the broken project leaves the others to read
-    assert (
-        "  [ift2.shop.shop]  ift2-db:6432  no saved password: put it in with "
-        "`python3 install.py password --stand ift2 --schema shop`"
-    ) in out
-    assert "  [dev7.orders.billing]  dev7-db.example:5432  no saved password" in out
-    assert "  DataGrip: IFT3  through an SSH tunnel via bastion.example:22: pg-explorer-mcp opens no tunnels" in out
-    assert "This was a preview, nothing was written." in out
-    assert not (tmp_path / "stands.conf").exists()
-
-
-def test_a_terminal_user_is_offered_the_dbeaver_preview(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    folder = dbeaver_folder(tmp_path)
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: folder)  # noqa: ARG005
-    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: [])  # noqa: ARG005
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    answers = iter(["y", "n"])
-    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), next(answers))[1])
-    install.offer_import("en")
-    out = capsys.readouterr().out
-    assert "Show what an import would bring into pg-explorer-mcp?" in out
-    assert "2 connections go into" in out
-    assert "To import them, run:" in out
-    assert "--write" in out
-    assert not (tmp_path / "stands.conf").exists()
-    install.offer_import("en")
-    out = capsys.readouterr().out
-    assert "2 connections go into" not in out
-    assert "To import them, run:" in out
-
-
-def test_an_agent_is_told_the_command_that_shows_the_dbeaver_preview(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """/pg:setup runs install.py with no terminal to answer the question; the output used to say nothing of DBeaver."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    folder = dbeaver_folder(tmp_path)
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: folder)  # noqa: ARG005
-    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: [])  # noqa: ARG005
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(f"asked {prompt!r} with no terminal"))
-    install.offer_import("en")
-    assert capsys.readouterr().out == (
-        f"DBeaver connections found in {folder}. To see what an import would bring into pg-explorer-mcp: "
-        f"{sys.executable} {install.ROOT / 'install.py'} import dbeaver --lang en\n"
-    )
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: None)  # noqa: ARG005
-    install.offer_import("en")
-    assert capsys.readouterr().out == ""
-
-
-def test_a_terminal_user_is_asked_once_about_dbeaver_and_the_jetbrains_ides(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Both found make one question, not two in a row, and a yes shows what each import would bring."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    folder = dbeaver_folder(tmp_path)
-    options = tmp_path / "JetBrains" / "IntelliJIdea2026.2" / "options"
-    shop = data_source("IFT3", "jdbc:postgresql://ift3-db:6432/shop", uuid="u3", user="shop")
-    datagrip_files(options, [shop], application=True)
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: folder)  # noqa: ARG005
-    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: [options])  # noqa: ARG005
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    answers = iter(["y", "n"])
-    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), next(answers))[1])
-    install.offer_import("en")
-    out = capsys.readouterr().out
-    assert out.startswith(
-        f"DBeaver connections found in {folder}. Data sources of DataGrip or another JetBrains IDE found in "
-        f"{options}. Show what an import would bring into pg-explorer-mcp? [y/N] \n"
-    )
-    assert out.count("[y/N]") == 1
-    assert out.index("[dev7.orders.billing]  dev7-db.example:5432") < out.index(f"reading {options}")
-    assert "  [ift3.shop.shop]  ift3-db:6432  no saved password" in out
-    command = f"{sys.executable} {install.ROOT / 'install.py'} import"
-    assert out.endswith(
-        f"To import them, run:\n  {command} dbeaver --write --lang en\n  {command} datagrip --write --lang en\n"
-    )
-    assert not (tmp_path / "stands.conf").exists()
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: None)  # noqa: ARG005
-    install.offer_import("en")
-    assert capsys.readouterr().out == (
-        f"Data sources of DataGrip or another JetBrains IDE found in {options}. Show what an import would bring "
-        f"into pg-explorer-mcp? [y/N] To import them, run:\n  {command} datagrip --write --lang en\n"
-    )
-
-
-def test_an_agent_is_told_the_command_that_shows_the_jetbrains_preview(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A user of DataGrip or IntelliJ IDEA hears of the import too; with DBeaver as well, each tool gets its line."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    folders = [
-        tmp_path / "DataGripProjects" / "stands" / ".idea",
-        tmp_path / "JetBrains" / "DataGrip2026.2" / "options",
-    ]
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: None)  # noqa: ARG005
-    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: folders)  # noqa: ARG005
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(f"asked {prompt!r} with no terminal"))
-    install.offer_import("en")
-    command = f"{sys.executable} {install.ROOT / 'install.py'} import"
-    jetbrains = (
-        f"Data sources of DataGrip or another JetBrains IDE found in {folders[0]}, {folders[1]}. "
-        f"To see what an import would bring into pg-explorer-mcp: {command} datagrip --lang en\n"
-    )
-    assert capsys.readouterr().out == jetbrains
-    folder = tmp_path / ".dbeaver"
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: folder)  # noqa: ARG005
-    install.offer_import("en")
-    assert capsys.readouterr().out == (
-        f"DBeaver connections found in {folder}. To see what an import would bring into pg-explorer-mcp: "
-        f"{command} dbeaver --lang en\n{jetbrains}"
-    )
-
-
-@pytest.mark.parametrize("language", i18n.LANGUAGES)
-def test_setup_knows_every_line_that_names_an_import_preview(
-    language: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Step 5 of /pg:setup offers /pg:import when the output has one of the phrases it quotes."""
-    step = (ROOT / "commands" / "pg" / "setup.md").read_text(encoding="utf-8").split("\n5. ")[1].split("\n6. ")[0]
-    phrases = [" ".join(quoted.split()) for quoted in re.findall(r'"([^"]+)"', step)]
-    monkeypatch.setattr(imports, "dbeaver_workspace", lambda env, home=None: tmp_path)  # noqa: ARG005
-    monkeypatch.setattr(imports, "datagrip_folders", lambda env, home, project=None: [tmp_path])  # noqa: ARG005
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    with i18n.speaking(language):
-        install.offer_import(language)
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 2
-    assert [line for line in lines if not any(phrase in line for phrase in phrases)] == []
-
-
-def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]) -> None:
-    """use_env, and the folders of desktop apps under the temporary home on every system."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
-
-
 def test_print_shows_the_entry_for_cursor_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -627,701 +397,62 @@ def test_the_other_installed_clients_are_offered_at_a_terminal(
     assert capsys.readouterr().out == ""
 
 
-def stands_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]) -> Path:
-    """isolated(), with two stands in the registry; the path of the pg_service.conf that is not there yet."""
-    isolated(monkeypatch, tmp_path, unreachable_env)
-    stands = tmp_path / "stands.conf"
-    stands.write_text(
-        "[dev7.orders.billing]\nhost=dev7-db.example\n\n[ift2.orders.billing]\nhost=ift2-db.example\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(stands))
-    monkeypatch.setenv("PGSERVICEFILE", str(tmp_path / "pg_service.conf"))
-    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-    return tmp_path / "pg_service.conf"
-
-
-def both_stands_in_dbeaver(folder: Path) -> Path:
-    return dbeaver_workspace(
-        folder,
-        {
-            "pg-1": postgres("dev7", "dev7-db.example", "orders", user="billing"),
-            "pg-2": postgres("ift2", "ift2-db.example", "orders", user="billing"),
-        },
-        {},
-    )
-
-
-def test_export_previews_then_writes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    service = stands_home(monkeypatch, tmp_path, unreachable_env)
-    assert install.main(["export", "pg-service", "--lang", "en"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "psql, pgcli (pg_service.conf): 2 connections (dev7, ift2) go into:",
-        f"  {service}",
-        "This was a preview, nothing was written. Add --write to write the files.",
-    ]
-    assert not service.exists()
-    assert install.main(["export", "pg-service", "--stands", "ift*", "--write", "--lang", "ru"]) == 0
-    out = capsys.readouterr().out
-    assert f"записан {service}" in out
-    assert 'psql "service=ift2.orders.billing"' in out
-    assert service.read_text(encoding="utf-8").startswith(
-        "# pg-explorer-mcp export\n[ift2.orders.billing]\nhost=ift2-db.example\n"
-    )
-
-
-def test_export_pgpass_writes_into_the_password_file_what_the_store_has(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    own_password_store: Memory,
+def test_a_line_that_is_not_json_on_the_server_s_stdout_does_not_hide_the_replies(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """psql reads no other store: --pgpass is the user's own decision to have the passwords in clear there."""
-    service = stands_home(monkeypatch, tmp_path, unreachable_env)
-    passfile = tmp_path / "pgpass"
-    passfile.write_text("# mine\n", encoding="utf-8")
-    own_password_store.text = passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
-    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
-    assert install.main(argv) == 0
+    """stdout is the protocol's, but a stray print of a broken build must not end the check before the replies."""
+    replies = [
+        "not json",
+        json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-11-25"}}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"text": "database: connected to shop"}]}}),
+    ]
+    lines = [f"sys.stdout.write({line!r} + chr(10))" for line in replies]
+    entry = {"command": sys.executable, "args": ["-c", "import sys; " + "; ".join(lines)]}
+    assert install.check(entry) is True
     out = capsys.readouterr().out
-    assert (
-        f"1 passwords are in {passfile}, in clear, for psql and pgAdmin; 1 of these connections had none in "
-        "the password store."
-    ) in out
-    assert "записан" not in out
-    [backup] = tmp_path.glob("pgpass.bak-*")
-    assert f"written {passfile}; the old file is kept as {backup}" in out
-    assert passfile.read_text(encoding="utf-8") == (
-        "# mine\n" + passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret") + "\n"
-    )
-    assert backup.read_text(encoding="utf-8") == "# mine\n"
-    assert service.exists()
+    assert "protocol 2025-11-25" in out
+    assert "database: connected to shop" in out
 
 
-def test_export_pgpass_leaves_the_password_file_alone_when_the_store_has_none(
+def test_a_stream_that_cannot_be_reconfigured_is_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
+) -> None:
+    """Through a pipe Python writes in the system code page, which may lack Cyrillic: the streams are switched to
+    replacing what they cannot write, except the ones that have no reconfigure at all."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert install.main(["--client", "cursor", "--print", "--lang", "en"]) == 0
+    assert "for Cursor, add this to" in out.getvalue()
+
+
+def test_a_client_that_keeps_no_file_gets_the_entry_printed_and_counts_as_registered(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    service = stands_home(monkeypatch, tmp_path, unreachable_env)
-    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
-    assert install.main(argv) == 1
-    passfile = tmp_path / "pgpass"
-    assert (
-        f"no password of these connections is in the password store: {passfile} is left as it is (2 connections)"
-    ) in capsys.readouterr().out
-    assert not passfile.exists()
-    assert service.exists()  # the export itself was written before that
-
-
-def test_export_pgpass_needs_a_password_store(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    passwords.use(None)
-    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
-    assert install.main(argv) == 1
-    assert "no password store the server can use" in capsys.readouterr().out
-    assert not (tmp_path / "pgpass").exists()
-
-
-def test_export_says_why_it_cannot(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
+    """JetBrains AI Assistant keeps its servers in its settings window: nothing can be written, and that is no
+    failure."""
     isolated(monkeypatch, tmp_path, unreachable_env)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setenv("PGSERVICEFILE", str(tmp_path / "pg_service.conf"))
-    assert install.main(["export", "pgadmin", "--lang", "en"]) == 1
-    assert "no stands to export" in capsys.readouterr().out
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    assert install.main(["export", "dbeaver", "--lang", "en"]) == 1
-    assert "DBeaver's connections were not found" in capsys.readouterr().out
-    blocker = tmp_path / "blocker"
-    blocker.write_text("a file where a folder should be", encoding="utf-8")
-    assert install.main(["export", "datagrip", "--project", str(blocker / "project"), "--write", "--lang", "en"]) == 1
-    assert "cannot write" in capsys.readouterr().out
-    assert install.main(["export", "datagrip", "--project", "~/new-project", "--lang", "en"]) == 0
-    assert f"  {tmp_path / 'new-project' / '.idea' / 'dataSources.xml'}" in capsys.readouterr().out.splitlines()
+    assert install.install_into("jetbrains", "pg", install.server_entry()) is True
+    out = capsys.readouterr().out
+    assert "JetBrains AI Assistant keeps its servers in the IDE" in out
+    assert '"mcpServers"' in out
+    ours = registry_files(install.shell_env())[0].parent  # the lock lives next to the registry: AppData on Windows
+    written = {child.relative_to(tmp_path).parts[0] for child in tmp_path.iterdir()}
+    assert written == {ours.relative_to(tmp_path).parts[0]}
 
 
-def test_a_tool_with_every_connection_gets_nothing(
+def test_a_closed_terminal_ends_the_offer_of_the_other_clients(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    folder = both_stands_in_dbeaver(tmp_path / "dbeaver")
-    assert install.main(["export", "dbeaver", "--workspace", str(folder), "--write", "--lang", "en"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "left out, already in DBeaver with the same host, port, database and user: 2",
-        "DBeaver has all of these connections already; nothing to write",
-    ]
-    assert not (folder / exports.DBEAVER_FILE).exists()
-
-
-def test_the_database_tools_found_here_are_offered_the_stands(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
-) -> None:
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    monkeypatch.setattr(shutil, "which", lambda name: None)  # noqa: ARG005  (no psql on this machine)
+    """A terminal that went away while the question waited: no answer is not a yes, and not a traceback."""
+    isolated(monkeypatch, tmp_path, unreachable_env)
+    (tmp_path / ".cursor").mkdir()
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-
-    def unexpected(prompt: str) -> str:
-        raise AssertionError(prompt)
-
-    monkeypatch.setattr("builtins.input", unexpected)
-    install.offer_export()  # no tools here: no question
-    assert capsys.readouterr().out == ""
-
-    app = clients.app_data(os.environ, Path.home())
-    both_stands_in_dbeaver(tmp_path / ".local" / "share" / "DBeaverData" / "workspace6" / "General" / ".dbeaver")
-    (tmp_path / ".vscode" / "extensions" / "ms-ossdata.vscode-pgsql-1.4.0").mkdir(parents=True)
-    (app / "Code" / "User").mkdir(parents=True)
-    (app / "Code" / "User" / "settings.json").write_text("{\n  // mine\n}\n", encoding="utf-8")
-    (tmp_path / ".pgadmin").mkdir()
-    (tmp_path / ".cursor" / "extensions" / "mtxr.sqltools-0.28.4").mkdir(parents=True)
-    (app / "Cursor" / "User").mkdir(parents=True)
-    answers = iter(["n", "y", "n"])
-    monkeypatch.setattr("builtins.input", lambda prompt: (sys.stdout.write(prompt), next(answers))[1])
-    install.offer_export()  # DBeaver has both stands, and settings with comments are not offered
-    out = capsys.readouterr().out
-    command = f"{sys.executable} {install.ROOT / 'install.py'} export"
-    assert out.startswith("Found pgAdmin 4, VS Code: SQLTools. Add the stand connections there (2)? [y/N] ")
-    assert out.endswith(f"  {command} pgadmin --write\n  {command} sqltools --editor cursor --write\n")
-    assert not (tmp_path / "pgadmin-servers.json").exists()
-    install.offer_export()
-    out = capsys.readouterr().out
-    assert "pgAdmin 4: 2 connections (dev7, ift2) go into:" in out
-    assert (tmp_path / "pgadmin-servers.json").exists()
-    settings = json.loads((app / "Cursor" / "User" / "settings.json").read_text(encoding="utf-8"))
-    assert [entry["name"] for entry in settings["sqltools.connections"]] == [
-        "dev7 / orders / billing",
-        "ift2 / orders / billing",
-    ]
-    install.offer_export(besides="pgadmin")
-    assert capsys.readouterr().out.startswith("Found VS Code: SQLTools. Add the stand connections there (2)?")
 
     def closed(prompt: str) -> str:
         raise EOFError(prompt)
 
     monkeypatch.setattr("builtins.input", closed)
-    install.offer_export()
-    assert capsys.readouterr().out == ""
-    monkeypatch.setattr("builtins.input", unexpected)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    install.offer_export()
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "none.conf"))
-    install.offer_export()  # no stands: nothing to offer
-    assert capsys.readouterr().out == ""
-
-
-def test_both_extensions_of_one_editor_get_their_connections(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
-) -> None:
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    monkeypatch.setattr(shutil, "which", lambda name: None)  # noqa: ARG005
-    user = clients.app_data(os.environ, Path.home()) / "Code" / "User"
-    user.mkdir(parents=True)
-    (user / "settings.json").write_text('{"editor.fontSize": 13}\n', encoding="utf-8")
-    for extension in ("ms-ossdata.vscode-pgsql-1.4.0", "mtxr.sqltools-0.28.4"):
-        (tmp_path / ".vscode" / "extensions" / extension).mkdir(parents=True)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: "y")  # noqa: ARG005
-    install.offer_export()  # both change settings.json: the second must see what the first wrote
-    settings = json.loads((user / "settings.json").read_text(encoding="utf-8"))
-    assert settings["editor.fontSize"] == 13
-    assert len(settings["pgsql.connections"]) == len(settings["sqltools.connections"]) == 2
-    assert len(list(user.glob("settings.json.bak-*"))) == 2
-
-
-@pytest.mark.usefixtures("shell")
-class TestPassword:
-    """`install.py password` (ADR 0012): the typed password goes into the store, and nowhere else."""
-
-    LOGIN = "billing@db.example:5432/orders"
-
-    @pytest.fixture
-    def shell(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """A terminal to type into, and a shell that names one database, whatever the machine's shell has."""
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-        monkeypatch.setenv("PG_EXPLORER_MCP_LANG", "en")
-        # The command keeps its lock next to the registry: in a folder of the test's own, not the user's.
-        monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-        for key in ("PGPORT", "PGPASSWORD"):
-            monkeypatch.delenv(key, raising=False)
-        monkeypatch.setenv("PGHOST", "db.example")
-        monkeypatch.setenv("PGDATABASE", "orders")
-        monkeypatch.setenv("PGUSER", "billing")
-
-    @staticmethod
-    def typed(monkeypatch: pytest.MonkeyPatch, *answers: str) -> None:
-        given = iter(answers)
-        monkeypatch.setattr(getpass, "getpass", lambda _prompt: next(given))
-
-    def test_the_typed_password_goes_into_the_store_and_is_printed_nowhere(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert install.main(["password"]) == 0
-        assert own_password_store.text == "db.example:5432:orders:billing:s3cret\n"
-        out = capsys.readouterr().out
-        assert f"the password of {self.LOGIN} is in the password store (the memory of the tests)" in out
-        assert "s3cret" not in out
-
-    def test_two_different_entries_write_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        self.typed(monkeypatch, "s3cret", "s3creT")
-        assert install.main(["password"]) == 1
-        assert (own_password_store.text, capsys.readouterr().out.strip()) == (
-            "",
-            "the two entries differ: nothing was written",
-        )
-
-    def test_an_empty_password_writes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        self.typed(monkeypatch, "", "")
-        assert install.main(["password"]) == 1
-        assert own_password_store.text == ""
-        assert "the password is empty: nothing was written" in capsys.readouterr().out
-
-    def test_without_a_terminal_it_asks_for_one(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-        assert install.main(["password"]) == 2
-        assert "run it in a terminal, not through the agent" in capsys.readouterr().out
-        assert own_password_store.text == ""
-
-    def test_nothing_names_a_database(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        monkeypatch.delenv("PGHOST")
-        assert install.main(["password"]) == 2
-        assert "name the login" in capsys.readouterr().out
-        assert own_password_store.text == ""
-
-    def test_the_options_name_the_login_and_each_host_gets_a_line_of_its_own(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory
-    ) -> None:
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        options = ["--host", "h1,h2", "--port", "6544,6545", "--database", "d2", "--user", "u2"]
-        assert install.main(["password", *options]) == 0
-        assert own_password_store.text == "h1:6544:d2:u2:s3cret\nh2:6545:d2:u2:s3cret\n"
-
-    def test_a_stands_login_comes_from_the_registry(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        unreachable_env: dict[str, str],
-        own_password_store: Memory,
-    ) -> None:
-        stands_home(monkeypatch, tmp_path, unreachable_env)
-        monkeypatch.setenv("PG_EXPLORER_MCP_STANDS", "*")
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert install.main(["password", "--stand", "dev7", "--schema", "billing"]) == 0
-        assert own_password_store.text == "dev7-db.example:5432:orders:billing:s3cret\n"
-
-    def test_a_stand_that_is_not_in_the_registry_is_refused(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        unreachable_env: dict[str, str],
-        own_password_store: Memory,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        stands_home(monkeypatch, tmp_path, unreachable_env)
-        monkeypatch.setenv("PG_EXPLORER_MCP_STANDS", "*")
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert install.main(["password", "--stand", "dev9", "--schema", "billing"]) == 1
-        assert "No stand 'dev9'" in capsys.readouterr().out
-        assert own_password_store.text == ""
-
-    def test_move_carries_the_password_over_and_drops_the_exact_line_only(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        own_password_store: Memory,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        passfile = tmp_path / "pgpass"
-        # The line of this login comes first, as libpq reads the file: what is moved is what the server used.
-        before = "# mine\ndb.example:5432:orders:billing:m0ved-secret\n*:*:*:billing:star\nother:5432:x:y:z\n"
-        passfile.write_text(before, encoding="utf-8")
-        if sys.platform != "win32":
-            passfile.chmod(0o600)
-        monkeypatch.setenv("PGPASSFILE", str(passfile))
-        monkeypatch.setattr(getpass, "getpass", lambda _prompt: pytest.fail("nothing is typed"))
-        assert install.main(["password", "--move"]) == 0
-        assert own_password_store.text == "db.example:5432:orders:billing:m0ved-secret\n"
-        assert passfile.read_text(encoding="utf-8") == "# mine\n*:*:*:billing:star\nother:5432:x:y:z\n"
-        [backup] = tmp_path.glob("pgpass.bak-*")
-        assert backup.read_text(encoding="utf-8") == before
-        assert "1 line(s) of the password file moved into the password store" in capsys.readouterr().out
-
-    def test_move_with_nothing_to_move_writes_nothing(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        own_password_store: Memory,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        monkeypatch.setenv("PGPASSFILE", str(tmp_path / "pgpass"))
-        assert install.main(["password", "--move"]) == 1
-        assert (own_password_store.text, capsys.readouterr().out.strip()) == (
-            "",
-            f"the password file has no line for {self.LOGIN}: nothing to move",
-        )
-
-    def test_without_a_store_on_this_system_nothing_can_be_written(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        passwords.use(None)
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert install.main(["password"]) == 1
-        assert "no password store the server can use" in capsys.readouterr().out
-        assert own_password_store.text == ""
-
-    def test_a_stands_login_comes_from_the_registry_whatever_the_shell_says_of_stands(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        unreachable_env: dict[str, str],
-        own_password_store: Memory,
-    ) -> None:
-        """PG_EXPLORER_MCP_STANDS is the agent's setting: the user who types --stand need not have it."""
-        stands_home(monkeypatch, tmp_path, unreachable_env)
-        monkeypatch.delenv("PG_EXPLORER_MCP_STANDS", raising=False)
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert install.main(["password", "--stand", "dev7", "--schema", "billing"]) == 0
-        assert own_password_store.text == "dev7-db.example:5432:orders:billing:s3cret\n"
-
-    def test_a_section_with_a_dbname_keys_the_password_by_what_its_server_connects_to(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        unreachable_env: dict[str, str],
-        own_password_store: Memory,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        stands_home(monkeypatch, tmp_path, unreachable_env)
-        stands = tmp_path / "stands.conf"
-        stands.write_text(
-            "[dev7.orders.billing]\nhost=dev7-db.example\n\n"
-            "[dev7.archive.billing]\nhost=dev7-db.example\ndbname=archive_ift\n",
-            encoding="utf-8",
-        )
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        # The schema billing is in two databases of the stand: the registry wants to know which.
-        assert install.main(["password", "--stand", "dev7", "--schema", "billing"]) == 1
-        assert "in several databases" in capsys.readouterr().out
-        assert install.main(["password", "--stand", "dev7", "--schema", "billing", "--database", "archive"]) == 0
-        assert own_password_store.text == "dev7-db.example:5432:archive_ift:billing:s3cret\n"
-
-    def test_the_lock_is_held_while_the_password_is_put_into_the_store_and_let_go_after(
-        self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory
-    ) -> None:
-        """What the command reads and writes is one cycle, made under the lock of user_files (ADR 0012)."""
-        put = passwords.Passwords.put
-        held: list[bool] = []
-
-        def putting(store: passwords.Passwords, found: dict[passwords.Login, str]) -> None:
-            held.append(lock_is_held_by_the_command())
-            put(store, found)
-
-        monkeypatch.setattr(passwords.Passwords, "put", putting)
-        self.typed(monkeypatch, "s3cret", "s3cret")
-        assert not lock_is_held_by_the_command()
-        assert install.main(["password"]) == 0
-        assert held == [True]
-        assert not lock_is_held_by_the_command()
-        assert own_password_store.text == "db.example:5432:orders:billing:s3cret\n"
-
-    def test_a_command_that_cannot_get_the_lock_in_time_writes_nothing_and_says_why(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        own_password_store: Memory,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        monkeypatch.setattr(user_files, "LOCK_TIMEOUT_S", 0.3)
-        folder = registry_files(install.shell_env())[0].parent
-        before = subprocess.Popen(  # another command, still writing
-            [sys.executable, "-I", "-c", HOLDER, str(ROOT / "src"), str(folder)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            assert before.stdout is not None
-            assert before.stdout.readline().strip() == "held"
-            self.typed(monkeypatch, "s3cret", "s3cret")
-            assert install.main(["password"]) == 1
-            out = capsys.readouterr().out
-            assert (
-                "another command of pg-explorer-mcp is writing these files and did not finish in 0.3 seconds. "
-                "Nothing was written: try again when it has."
-            ) in out
-            assert "s3cret" not in out
-            assert own_password_store.text == ""
-        finally:
-            before.kill()
-            before.wait(timeout=10)
-
-
-def test_the_switch_of_the_store_is_copied_into_the_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PG_EXPLORER_MCP_PASSWORD_STORE", "off")
-    # The next line compares the name of a variable, not a password.
-    assert install.server_entry()["env"]["PG_EXPLORER_MCP_PASSWORD_STORE"] == "off"  # noqa: S105
-
-
-# --- one command at a time over the user's files (user_files.exclusive) ---
-
-
-HOLDER = """
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from pg_explorer_mcp.user_files import exclusive
-
-with exclusive(Path(sys.argv[2])):
-    print("held", flush=True)
-    sys.stdin.readline()  # until the test says so
-"""
-
-PROBE = """
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from pg_explorer_mcp.user_files import StillLockedError, exclusive
-
-try:
-    with exclusive(Path(sys.argv[2]), timeout=0):
-        print("free")
-except StillLockedError:
-    print("held")
-"""
-
-
-def lock_is_held_by_the_command() -> bool:
-    """Whether another process can take the lock right now, asked of a process of its own: no while a command writes."""
-    folder = registry_files(install.shell_env())[0].parent
-    probe = subprocess.run(
-        [sys.executable, "-I", "-c", PROBE, str(ROOT / "src"), str(folder)],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    assert probe.stdout.strip() in {"free", "held"}, probe.stdout + probe.stderr
-    return probe.stdout.strip() == "held"
-
-
-def test_import_write_holds_the_lock_while_it_reads_merges_and_writes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], own_password_store: Memory
-) -> None:
-    """Two imports at once would each write the registry from what they read before the other wrote."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
-    monkeypatch.setattr(install, "offer_export", lambda **_kwargs: None)
-    write = imports.write
-    held: list[bool] = []
-
-    def writing(*args: object, **options: object) -> list[str]:
-        held.append(lock_is_held_by_the_command())
-        return write(*args, **options)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(imports, "write", writing)
-    argv = ["import", "dbeaver", "--workspace", str(dbeaver_folder(tmp_path)), "--write", "--lang", "en"]
-    assert install.main(argv) == 0
-    assert held == [True]
-    assert not lock_is_held_by_the_command()
-    assert own_password_store.text != ""  # the import itself went as it does
-
-
-def test_export_write_holds_the_lock_from_the_reading_to_the_writing_and_a_preview_takes_none(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
-) -> None:
-    stands_home(monkeypatch, tmp_path, unreachable_env)
-    prepare, write = exports.prepare, exports.write
-    held: list[bool] = []
-
-    def preparing(*args: object, **options: object) -> exports.Export:
-        held.append(lock_is_held_by_the_command())  # the files it merges with are read under the lock too
-        return prepare(*args, **options)  # type: ignore[arg-type]
-
-    def writing(export: exports.Export) -> list[str]:
-        held.append(lock_is_held_by_the_command())
-        return write(export)
-
-    monkeypatch.setattr(exports, "prepare", preparing)
-    monkeypatch.setattr(exports, "write", writing)
-    assert install.main(["export", "pg-service", "--write", "--lang", "en"]) == 0
-    assert held == [True, True]
-    assert not lock_is_held_by_the_command()
-    held.clear()
-    assert install.main(["export", "pg-service", "--lang", "en"]) == 0  # a preview writes nothing
-    assert held == [False]
-
-
-# --- the settings of the agents and editors: written as every user's file is, under the lock -------------------
-
-
-def test_two_registrations_within_a_second_keep_both_copies(
-    settings_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Both copies used to take the name of the second they were made in: the second wrote over the first."""
-    monkeypatch.setattr(user_files, "_now", lambda: "20261126-120000")
-    settings_path.parent.mkdir()
-    settings_path.write_text('{"theme": "dark"}\n', encoding="utf-8")
-    install.register(str(settings_path), ENTRY)
-    install.register(str(settings_path), ENTRY, "pg-sales")
-    assert sorted(child.name for child in settings_path.parent.iterdir()) == [
-        "settings.json",
-        "settings.json.bak-20261126-120000",
-        "settings.json.bak-20261126-120000-2",
-    ]
-    first, second = (
-        read(settings_path.parent / name)
-        for name in ("settings.json.bak-20261126-120000", "settings.json.bak-20261126-120000-2")
-    )
-    assert isinstance(first, dict)
-    assert isinstance(second, dict)
-    assert (first, set(second["mcpServers"])) == ({"theme": "dark"}, {"pg"})
-
-
-def test_registering_with_a_client_holds_the_lock_while_its_settings_are_written(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
-) -> None:
-    """The agent rewrites its settings itself, and another command of ours may: one at a time over the file."""
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    register = install.register
-    held: list[bool] = []
-
-    def registering(path: str | Path, entry: dict[str, object], name: str = install.SERVER_NAME) -> None:
-        held.append(lock_is_held_by_the_command())
-        register(path, entry, name)
-
-    monkeypatch.setattr(install, "register", registering)
-    assert install.install_into("gigacode", "pg", ENTRY) is True
-    assert held == [True]
-    assert not lock_is_held_by_the_command()
-    settings = read(tmp_path / ".gigacode" / "settings.json")
-    assert isinstance(settings, dict)
-    assert set(settings["mcpServers"]) == {"pg"}
-
-
-def test_registering_with_an_editor_holds_the_lock_too(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
-) -> None:
-    isolated(monkeypatch, tmp_path, unreachable_env)  # an editor's settings live where XDG_CONFIG_HOME says
-    (clients.app_data(os.environ, Path.home()) / "Code" / "User").mkdir(parents=True)
-    write = clients.write
-    held: list[bool] = []
-
-    def writing(*args: object, **options: object) -> Path | None:
-        held.append(lock_is_held_by_the_command())
-        return write(*args, **options)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(clients, "write", writing)
-    assert install.install_into("vscode", "pg", {**ENTRY, "env": {}}) is True
-    assert held == [True]
-    assert not lock_is_held_by_the_command()
-
-
-def test_a_command_that_cannot_get_the_lock_registers_nothing_and_says_why(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setattr(user_files, "LOCK_TIMEOUT_S", 0.3)
-    folder = registry_files(install.shell_env())[0].parent
-    before = subprocess.Popen(  # another command, still writing
-        [sys.executable, "-I", "-c", HOLDER, str(ROOT / "src"), str(folder)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert before.stdout is not None
-        assert before.stdout.readline().strip() == "held"
-        assert install.install_into("gigacode", "pg", ENTRY) is False
-        assert "another command of pg-explorer-mcp is writing these files" in capsys.readouterr().out
-        assert not (tmp_path / ".gigacode" / "settings.json").exists()
-    finally:
-        before.kill()
-        before.wait(timeout=10)
-
-
-@pytest.mark.parametrize(
-    "client",
-    [("vscode", ("Code", "User"), "servers"), ("cursor", (".cursor",), "mcpServers")],
-    ids=["vscode", "cursor"],
-)
-def test_a_client_whose_settings_cannot_be_written_fails_the_command(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    capsys: pytest.CaptureFixture[str],
-    client: tuple[str, tuple[str, ...], str],
-) -> None:
-    """The command used to answer 0: it paid no attention to whether the server got registered at all."""
-    name, where, key = client
-    isolated(monkeypatch, tmp_path, unreachable_env)  # an editor's settings live where XDG_CONFIG_HOME says
-    base = Path.home() if name == "cursor" else clients.app_data(os.environ, Path.home())
-    folder = base.joinpath(*where)
-    folder.mkdir(parents=True)
-    settings = '{\n  // comments are fine for the editor, not for json\n  "' + key + '": {}\n}\n'
-    (folder / "mcp.json").write_text(settings, encoding="utf-8")
-    checked: list[object] = []
-
-    def checking(entry: dict[str, object]) -> bool:
-        checked.append(entry)
-        return True
-
-    monkeypatch.setattr(install, "check", checking)
-    assert install.main(["--client", name, "--lang", "en"]) == 1
-    assert checked == []  # nothing was registered, so there was nothing to check the reach of
-    out = capsys.readouterr().out
-    assert '"pg"' in out  # the text to paste by hand
-    assert '"type": "stdio"' in out
-    assert (folder / "mcp.json").read_text(encoding="utf-8") == settings
-    assert list(folder.iterdir()) == [folder / "mcp.json"]  # and no dated copy of a writing that did not happen
-
-
-def test_a_lock_another_command_holds_fails_the_command_too(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    unreachable_env: dict[str, str],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    use_env(monkeypatch, unreachable_env, tmp_path)
-    monkeypatch.setattr(user_files, "LOCK_TIMEOUT_S", 0.3)
-    folder = registry_files(install.shell_env())[0].parent
-    before = subprocess.Popen(  # another command, still writing
-        [sys.executable, "-I", "-c", HOLDER, str(ROOT / "src"), str(folder)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    checked: list[object] = []
-
-    def checking(entry: dict[str, object]) -> bool:
-        checked.append(entry)
-        return True
-
-    monkeypatch.setattr(install, "check", checking)
-    try:
-        assert before.stdout is not None
-        assert before.stdout.readline().strip() == "held"
-        assert install.main(["--client", "gigacode", "--lang", "en"]) == 1
-        assert checked == []
-        assert "another command of pg-explorer-mcp is writing these files" in capsys.readouterr().out
-        assert not (tmp_path / ".gigacode" / "settings.json").exists()
-    finally:
-        before.kill()
-        before.wait(timeout=10)
+    install.offer_clients("pg", install.server_entry(), besides="gigacode")
+    assert capsys.readouterr().out == ""  # neither the hint nor a traceback: the terminal is gone
+    assert not (tmp_path / ".cursor" / "mcp.json").exists()

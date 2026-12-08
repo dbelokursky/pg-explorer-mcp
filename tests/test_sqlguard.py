@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from pg_explorer_mcp.sqlguard import SqlRejectedError, check_read_only, forbidden_function
+from pg_explorer_mcp.sqlguard import (
+    FORBIDDEN_FUNCTIONS,
+    FORBIDDEN_PREFIXES,
+    SqlRejectedError,
+    check_read_only,
+    forbidden_function,
+)
 
 
 @pytest.mark.parametrize(
@@ -17,6 +23,9 @@ from pg_explorer_mcp.sqlguard import SqlRejectedError, check_read_only, forbidde
         ("EXPLAIN SELECT * FROM orders", "explain"),
         ("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM orders", "explain"),
         ("EXPLAIN ANALYZE VERBOSE SELECT 1", "explain"),
+        ("EXPLAIN (SELECT 1 UNION SELECT 2)", "explain"),
+        ("EXPLAIN (ANALYZE) (SELECT 1)", "explain"),
+        ("EXPLAIN ((SELECT 1))", "explain"),
         ("SHOW search_path", "show"),
         ("-- leading comment\n/* block /* nested */ comment */ SELECT 1", "select"),
         ('SELECT "Сумма" FROM "Продажи"."Заказы"', "select"),
@@ -86,10 +95,13 @@ def test_statements_that_change_anything_are_refused_by_their_first_word(sql: st
         ("SELECT * FROM orders FOR UPDATE", "UPDATE"),
         ("SELECT * FROM orders FOR NO KEY UPDATE", "UPDATE"),
         ("SELECT * FROM orders FOR SHARE", "Row locks"),
+        ("SELECT 1 FOR /* c */ SHARE", "Row locks"),
+        ("SELECT 1 FOR SHARE OF orders NOWAIT", "Row locks"),
         ("SELECT * FROM orders FOR KEY SHARE", "Row locks"),
         ("EXPLAIN ANALYZE DELETE FROM orders", "EXPLAIN is allowed only"),
         ("EXPLAIN CREATE TABLE t AS SELECT 1", "EXPLAIN is allowed only"),
         ("EXPLAIN (ANALYZE", "EXPLAIN is allowed only"),
+        ("EXPLAIN (DELETE FROM orders)", "EXPLAIN is allowed only"),
     ],
 )
 def test_writes_hidden_behind_an_allowed_first_word_are_refused(sql: str, fragment: str) -> None:
@@ -103,6 +115,7 @@ def test_writes_hidden_behind_an_allowed_first_word_are_refused(sql: str, fragme
         ("SELECT pg_terminate_backend(123)", "pg_terminate_backend"),
         ("SELECT pg_catalog.pg_sleep (10)", "pg_sleep"),
         ("SELECT pg_sleep/* comment */(1)", "pg_sleep"),
+        ('SELECT "pg_catalog"."pg_sleep"(1)', "pg_sleep"),
         ('SELECT "pg_sleep"(1)', "pg_sleep"),
         ("SELECT set_config('default_transaction_read_only', 'off', false)", "set_config"),
         ("SELECT pg_advisory_lock(1)", "pg_advisory_lock"),
@@ -117,6 +130,7 @@ def test_writes_hidden_behind_an_allowed_first_word_are_refused(sql: str, fragme
         ("SELECT pg_stat_reset()", "pg_stat_reset"),
         ("SELECT pg_notify('ch', 'x')", "pg_notify"),
         ("SELECT lo_export(123, '/tmp/x')", "lo_export"),
+        ("EXPLAIN (SELECT pg_sleep(1))", "pg_sleep"),
     ],
 )
 def test_functions_with_side_effects_are_refused_however_they_are_spelled(sql: str, name: str) -> None:
@@ -161,6 +175,19 @@ def test_unicode_escaped_identifiers_are_refused_since_the_check_reads_names_as_
 def test_query_must_be_a_string() -> None:
     with pytest.raises(SqlRejectedError, match="non-empty string"):
         check_read_only(42)
+
+
+@pytest.mark.parametrize("name", sorted(FORBIDDEN_FUNCTIONS))
+def test_every_function_of_the_table_is_refused_by_its_name(name: str) -> None:
+    """Nine of the names were exercised by hand; the table is the contract, so the table is what is tested."""
+    with pytest.raises(SqlRejectedError, match=name):
+        check_read_only(f"SELECT {name}(1)")
+
+
+@pytest.mark.parametrize("prefix", [prefix for prefix, _reason in FORBIDDEN_PREFIXES])
+def test_every_prefix_of_the_table_covers_the_functions_under_it(prefix: str) -> None:
+    with pytest.raises(SqlRejectedError):
+        check_read_only(f"SELECT {prefix}something(1)")
 
 
 @pytest.mark.parametrize(

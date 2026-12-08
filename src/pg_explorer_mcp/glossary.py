@@ -17,20 +17,19 @@ The file uses the pg_service.conf format, a section per thing described:
 
 Only en and ru texts are read, in that spirit: whichever the server speaks comes
 first, the other stands in when it is missing. The file is re-read when it changes
-on disk, the way the stands registry is, so an edit needs no restart.
+on disk, the way the stands registry is, so an edit needs no restart; that reading
+is WatchedCatalog's (watched.py), and the glossary names its file and its entries.
 """
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import ClassVar
 
-from .i18n import current, t
-from .stands import parse_service_file
+from .i18n import LANGUAGES, localized
+from .watched import WatchedCatalog, WatchedFiles
 
-LANGUAGES = ("en", "ru")  # the keys of a section, and the order a missing language falls back to
 GLOSSARY_SEARCH_LIMIT = 5  # matches a search adds from the glossary, after the catalog's own
 
 
@@ -44,59 +43,28 @@ class Entry:
 
     def text(self) -> str:
         """The text in the language the server speaks, or in the other one when it is missing."""
-        for language in (current(), *(lang for lang in LANGUAGES if lang != current())):
-            if self.texts.get(language):
-                return self.texts[language]
-        return ""
+        return localized(self.texts)
 
 
 @dataclass
-class Glossary:
+class Glossary(WatchedCatalog[Entry]):
     """The entries of the glossary file, re-read when the file changes on disk."""
+
+    VARIABLE: ClassVar[str] = "PG_EXPLORER_MCP_GLOSSARY_FILE"
+    FILE: ClassVar[str] = "glossary.conf"  # in the folder of pg-explorer-mcp, beside the stands registry
+    UNREADABLE: ClassVar[str] = "glossary.unreadable"
 
     entries: list[Entry] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    paths: list[Path] = field(default_factory=list)
-    state: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))
 
-    @classmethod
-    def from_env(cls, env: Mapping[str, str], files: list[Path] | None = None) -> Glossary:
-        """The glossary the environment names; an unreadable file is a warning, never a failure."""
-        paths = (
-            [Path(env["PG_EXPLORER_MCP_GLOSSARY_FILE"]).expanduser()]
-            if env.get("PG_EXPLORER_MCP_GLOSSARY_FILE")
-            else files
-            if files is not None
-            else [default_file(env)]
-        )
-        return cls._read(paths)
+    def items(self) -> list[Entry]:
+        """The entries the glossary holds."""
+        return self.entries
 
-    @classmethod
-    def _read(cls, paths: list[Path]) -> Glossary:
-        glossary = cls(paths=paths, state={str(path): _stamp(path) for path in paths})
-        for path in paths:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                continue  # no glossary is the usual case: nothing to describe
-            except (OSError, UnicodeDecodeError) as exc:
-                glossary.warnings.append(t("glossary.unreadable", path=path, error=exc))
-                continue
-            sections, problems = parse_service_file(text)
-            glossary.warnings.extend(problems)
-            for name, options in sections.items():
-                entry = _entry(name, options)
-                if entry is not None:
-                    glossary.entries.append(entry)
-        return glossary
-
-    def refresh(self) -> bool:
-        """Re-read the files when one changed on disk; True when the entries are new ones."""
-        if {str(path): _stamp(path) for path in self.paths} == self.state:
-            return False
-        fresh = Glossary._read(self.paths)
-        self.entries, self.warnings, self.state = fresh.entries, fresh.warnings, fresh.state
-        return True
+    def read_section(self, name: str, options: Mapping[str, str]) -> Entry | None:
+        """The entry a section describes: "[table shop.orders]" with en=/ru= lines; None for any other."""
+        return _entry(name, options)
 
     def describe(self, kind: str, name: str) -> str | None:
         """The text for a thing of that kind and name, or None when the glossary holds none."""
@@ -122,21 +90,6 @@ class Glossary:
         named = [entry for entry in found if entry.kind != "term"]
         terms = [entry for entry in found if entry.kind == "term"]
         return [*named, *terms][:limit]
-
-
-def default_file(env: Mapping[str, str]) -> Path:
-    """glossary.conf in the folder of pg-explorer-mcp, beside the stands registry."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
-    hidden = "" if sys.platform == "win32" else "."
-    return home / f"{hidden}pg-explorer-mcp" / "glossary.conf"
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        found = path.stat()
-    except OSError:
-        return None
-    return found.st_mtime_ns, found.st_size
 
 
 def _entry(name: str, options: Mapping[str, str]) -> Entry | None:

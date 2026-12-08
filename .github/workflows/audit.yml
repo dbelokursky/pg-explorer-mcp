@@ -3,6 +3,11 @@ name: audit
 # The development dependencies are many and update by themselves (Dependabot); a known hole in one
 # of them is worth a red run even when the lock is a week old. The runtime has no dependencies
 # at all: everything the server itself needs is vendored and covered by Dependabot alerts.
+#
+# GitHub takes the schedule from the default branch, main, which holds releases: the night run
+# checks out develop itself, the branch whose lock changes (Dependabot opens its pull requests
+# there, .github/dependabot.yml). Until a release has brought this file to main, the schedule
+# audits main's lock; a run by hand names its own branch.
 on:
   schedule:
     - cron: "23 4 * * 1"  # Monday morning, Europe
@@ -47,8 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # the audit reads the tree, not the repository
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
       - name: every locked package, one line each

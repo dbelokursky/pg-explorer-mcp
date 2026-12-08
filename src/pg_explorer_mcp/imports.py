@@ -20,10 +20,11 @@ from urllib.parse import parse_qsl, unquote_plus
 from . import passwords
 from .aes import decrypt_cbc
 from .clients import app_data
-from .db import split_hosts
+from .db import join_hosts, split_hosts
 from .i18n import t
-from .stands import Target, export_uuid, exported_sections, parse_service_file
-from .user_files import discard, place, stage, unplace
+from .stands import SECTION_PART, Target, export_uuid, exported_sections
+from .user_files import discard, stage, staged_write
+from .watched import parse_service_file
 
 # DBeaver encrypts credentials-config.json with this key unless the user turned on its secure storage.
 DBEAVER_KEY = bytes.fromhex("babb4a9f774ab853c96c2d653dfe544a")
@@ -32,7 +33,6 @@ DATAGRIP_DRIVER = "postgresql"  # the driver-ref of a PostgreSQL data source in 
 JDBC_URL = re.compile(r"jdbc:postgresql://([^/?]*)/?([^?]*)\??(.*)", re.DOTALL)  # hosts, database, parameters
 _IDE_FOLDER = re.compile(r"([A-Za-z]+)(\d{4})\.(\d+)")  # the settings of one version of an IDE: DataGrip2026.2
 DEFAULT_STAND_PATTERN = r"(dev|ift)[-_ ]?\d+"  # letters, then a number, with or without a separator between
-_NAME = re.compile(r"[A-Za-z0-9_$-]+")  # what a part of a stand.database.schema section may hold
 _SEPARATORS = re.compile(r"[-_ ]+")  # what a stand the pattern found loses: DEV-27 is the stand dev27
 _NAME_WORD = re.compile(r"[a-z0-9_$]+")  # the words of a connection name that may make a stand name
 
@@ -52,7 +52,7 @@ class Connection:
     port: str  # one port for every host, or one per host separated by commas
     database: str
     user: str
-    password: str | None
+    password: str | None = field(repr=False)  # a repr ends up in a failing assert or a debugger
     options: Mapping[str, str] = field(default_factory=dict)  # sslmode and the like
     tunnel: str | None = None  # through an SSH tunnel: the SSH server, or "" when the source does not name it
 
@@ -74,7 +74,7 @@ class Plan:
     """What an import would do: the targets to register, their passwords and what is left out."""
 
     targets: list[Target] = field(default_factory=list)
-    passwords: dict[tuple[str, str, str, str], str] = field(default_factory=dict)  # host, port, db, user
+    passwords: dict[tuple[str, str, str, str], str] = field(default_factory=dict, repr=False)  # host, port, db, user
     without_password: list[Target] = field(default_factory=list)
     skipped: list[tuple[Connection, str]] = field(default_factory=list)
     named: list[Target] = field(default_factory=list)  # whose stand is the connection name: the pattern found none
@@ -157,7 +157,7 @@ def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str]
     database = (match.group(2) if match else "") or database
     if not pairs:
         return "", port or "5432", database
-    return (*_hosts_and_ports(pairs), database)
+    return (*join_hosts(pairs), database)
 
 
 def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
@@ -176,12 +176,6 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
         else:
             pairs.append((item, default_port))
     return [(name[1:-1] if name.startswith("[") and name.endswith("]") else name, number) for name, number in pairs]
-
-
-def _hosts_and_ports(pairs: Sequence[tuple[str, str]]) -> tuple[str, str]:
-    """The hosts as a libpq list, with one port for all of them or, when they differ, a port for each."""
-    numbers = [number for _, number in pairs]
-    return ",".join(name for name, _ in pairs), numbers[0] if len(set(numbers)) == 1 else ",".join(numbers)
 
 
 def dbeaver_tunnel(configuration: Mapping[str, object]) -> str | None:
@@ -294,6 +288,30 @@ def read_datagrip(folder: Path, ssh_configs: Mapping[str, str] | None = None) ->
     return connections
 
 
+def read_jetbrains(
+    env: Mapping[str, str], home: Path, project: Path | None = None
+) -> tuple[list[Connection] | None, list[str]]:
+    """The data sources of every JetBrains folder found, and the lines to say as they are read.
+
+    None for the connections when no folder was found: the first line says so. A folder that cannot be
+    read is named in the lines and left out: one broken project or IDE leaves the others to read. The
+    SSH configurations the IDEs share between their projects are read once, for all the folders.
+    """
+    folders = datagrip_folders(env, home, project)
+    if not folders:
+        return None, [t("import.no_datagrip")]
+    connections: list[Connection] = []
+    lines: list[str] = []
+    ssh_configs = jetbrains_ssh_configs(env, home)
+    for folder in folders:
+        lines.append(t("import.reading", source=folder))
+        try:
+            connections.extend(read_datagrip(folder, ssh_configs))
+        except ImportRefusedError as exc:
+            lines.append(str(exc))
+    return connections, lines
+
+
 def datagrip_tunnel(ssh: ET.Element | None, ssh_configs: Mapping[str, str]) -> str | None:
     """The SSH server of a data source an IDE reaches through an SSH tunnel, "" when unnamed; None for a direct one.
 
@@ -343,7 +361,7 @@ def jdbc_address(url: str) -> tuple[str, str, str, dict[str, str]]:
     if match is None:
         return "", "5432", "", {}
     pairs = _endpoints(match.group(1), "5432")
-    host, port = _hosts_and_ports(pairs) if pairs else ("", "5432")
+    host, port = join_hosts(pairs) if pairs else ("", "5432")
     return host, port, unquote_plus(match.group(2)), dict(parse_qsl(match.group(3)))
 
 
@@ -452,7 +470,7 @@ def _problem(connection: Connection, stand: str | None) -> str | None:
     if stand is None:
         return t("import.no_stand")
     for part in (stand, connection.database, connection.user):
-        if not _NAME.fullmatch(part):
+        if not SECTION_PART.fullmatch(part):
             return t("import.bad_name", part=part)
     return None
 
@@ -514,21 +532,23 @@ def write(result: Plan, registry_file: Path, store: passwords.Passwords | None, 
         staged = stage(registry_file, registry_text)
     except OSError as exc:
         raise ImportRefusedError(t("import.cannot_write", path=exc.filename or registry_file, error=exc)) from exc
-    try:
-        backup = place(staged, owner_only=True)
-    except OSError as exc:
-        discard([staged])
-        raise ImportRefusedError(t("import.cannot_place", path=registry_file, error=exc)) from exc
-    lines = [t("import.written", path=registry_file)]
-    if backup is not None:
-        lines = [t("import.written_backup", path=registry_file, backup=backup)]
-    if result.passwords and store is not None:
+    lines: list[str] = []
+    with staged_write() as files:
         try:
-            store.put(result.passwords)
-        except passwords.PasswordStoreError as exc:
-            unplace(staged, backup)  # a registry whose stands have no passwords would mislead: back as it was
-            raise ImportRefusedError(t("import.passwords_not_stored", error=exc)) from exc
-        lines.append(t("import.passwords_stored", count=len(result.passwords), store=store.label))
+            backup = files.place(staged, owner_only=True)
+        except OSError as exc:
+            discard([staged])
+            raise ImportRefusedError(t("import.cannot_place", path=registry_file, error=exc)) from exc
+        lines = [t("import.written", path=registry_file)]
+        if backup is not None:
+            lines = [t("import.written_backup", path=registry_file, backup=backup)]
+        if result.passwords and store is not None:
+            try:
+                store.put(result.passwords)
+            except passwords.PasswordStoreError as exc:
+                # A registry whose stands have no passwords would mislead: the block takes it back, as it was.
+                raise ImportRefusedError(t("import.passwords_not_stored", error=exc)) from exc
+            lines.append(t("import.passwords_stored", count=len(result.passwords), store=store.label))
     return lines
 
 

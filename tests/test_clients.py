@@ -99,6 +99,17 @@ class TestEntry:
         assert "timeout" not in clients.server(CLIENTS["cline"], ENTRY)  # Cline counts seconds
         assert "timeout" not in clients.server(CLIENTS["cursor"], ENTRY)
 
+    def test_an_entry_without_env_stays_without_one(self) -> None:
+        """Nothing to pass on: the file holds exactly the entry, and a Continue block has no env section."""
+        bare = {"command": "/usr/bin/python3", "args": ["-I", "run.py"]}
+        assert clients.server(CLIENTS["gigacode"], bare) == bare
+        assert clients.server(CLIENTS["vscode"], bare) == {"type": "stdio", **bare}
+        assert "env" not in clients.snippet(CLIENTS["continue"], "pg", bare)
+
+    def test_gigacode_and_qwen_read_the_same_entry(self) -> None:
+        """Two files, one format: install.register writes both through CLIENTS["gigacode"]."""
+        assert clients.server(CLIENTS["qwen"], ENTRY) == clients.server(CLIENTS["gigacode"], ENTRY) == ENTRY
+
     def test_vscode_wants_a_type_and_cline_and_roo_an_enabled_flag(self) -> None:
         assert list(clients.server(CLIENTS["vscode"], ENTRY))[:2] == ["type", "command"]
         assert clients.server(CLIENTS["vscode"], ENTRY)["type"] == "stdio"
@@ -169,6 +180,20 @@ class TestWrite:
         assert path.read_text(encoding="utf-8") == text
         assert list(tmp_path.glob("*.bak-*")) == []
 
+    def test_a_file_that_cannot_be_read_is_left_alone_the_same_way(self, tmp_path: Path) -> None:
+        """UTF-16, what PowerShell's > writes, was a UnicodeDecodeError traceback; a folder, an OSError one."""
+        path = tmp_path / "settings.json"
+        utf16 = '{\n  "mcpServers": {}\n}\n'.encode("utf-16")
+        path.write_bytes(utf16)
+        with pytest.raises(ClientConfigError) as caught:
+            clients.write(CLIENTS["gigacode"], path, "pg", ENTRY)
+        assert json.loads(str(caught.value)) == {"mcpServers": {"pg": ENTRY}}
+        assert path.read_bytes() == utf16
+        with pytest.raises(ClientConfigError) as caught:
+            clients.write(CLIENTS["gigacode"], tmp_path, "pg", ENTRY)  # a folder where the file should be
+        assert json.loads(str(caught.value))["mcpServers"]["pg"]["command"] == ENTRY["command"]
+        assert list(tmp_path.iterdir()) == [path]
+
     def test_a_continue_block_replaces_the_old_one(self, home: Path) -> None:
         client = CLIENTS["continue"]
         path = client.path({}, home, "pg")
@@ -217,3 +242,35 @@ class TestWrite:
         assert len(set(waiting)) == 2
         assert all(name.startswith("mcp.json.pg-explorer-mcp-new-") for name in waiting)
         assert not [child for child in tmp_path.iterdir() if child.name.endswith(".tmp")]
+
+
+class TestServerEntry:
+    """The entry itself, before a client wraps it: the interpreter, run.py and the settings passed on."""
+
+    def test_the_entry_names_itself_and_passes_the_settings_on_but_never_the_password(self) -> None:
+        entry = clients.server_entry(
+            {"PGHOST": "db.example", "PGPASSWORD": "a secret", "PGUSER": "app"}, "/opt/run.py", "analyst", "ru", "sales"
+        )
+        assert entry == {
+            "command": sys.executable,
+            "args": ["-I", "/opt/run.py"],
+            "timeout": 30000,
+            "env": {
+                "PGHOST": "db.example",
+                "PGUSER": "app",
+                "PG_EXPLORER_MCP_NAME": "pg-sales",
+                "PG_EXPLORER_MCP_PROFILE": "analyst",
+                "PG_EXPLORER_MCP_LANG": "ru",
+            },
+        }
+
+    def test_the_entry_is_pg_or_pg_name_for_a_further_database(self) -> None:
+        assert (clients.server_name(), clients.server_name("sales")) == ("pg", "pg-sales")
+        assert clients.server_entry({}, "/opt/run.py")["env"] == {"PG_EXPLORER_MCP_NAME": "pg"}
+
+    def test_the_folder_of_the_old_extension_sits_next_to_the_settings_file(self, home: Path) -> None:
+        assert clients.old_extension("gigacode", {}, home) is None
+        old = home / ".gigacode" / "extensions" / "pg-mcp"
+        old.mkdir(parents=True)
+        assert clients.old_extension("gigacode", {}, home) == old
+        assert clients.old_extension("jetbrains", {}, home) is None  # no settings file: no extension link

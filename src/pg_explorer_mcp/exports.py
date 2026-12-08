@@ -11,6 +11,7 @@ do the connections an earlier export brought for other stands.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -22,11 +23,22 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape, quoteattr
 
 from .clients import app_data
+from .db import join_hosts, quote_ident
 from .i18n import plural, t
 from .imports import ImportRefusedError, dbeaver_workspace, read_dbeaver
 from .passwords import pgpass_path
-from .stands import EXPORT_MARKS, EXPORTED, Target, export_uuid, load_registry, registry_files, summarize
-from .user_files import Staged, discard, place, stage
+from .stands import (
+    EXPORT_MARKS,
+    EXPORTED,
+    Target,
+    export_uuid,
+    load_registry,
+    registry_files,
+    section_label,
+    section_name,
+    summarize,
+)
+from .user_files import Staged, discard, stage, staged_write
 
 # This file and the ids of the connections keep the name pg-mcp: DBeaver and VS Code tie a user's own
 # settings of a connection to them, and a new name would make the next export start over (ADR 0007).
@@ -61,12 +73,12 @@ class Connection:
     @property
     def label(self) -> str:
         """Stand / database / schema, as exports name the section."""
-        return f"{self.stand} / {self.database} / {self.schema}"
+        return section_label(self.stand, self.database, self.schema)
 
     @property
     def key(self) -> str:
         """The registry's name of the section: stand.database.schema."""
-        return f"{self.stand}.{self.database}.{self.schema}"
+        return section_name(self.stand, self.database, self.schema)
 
     def uid(self) -> str:
         """The stable id of this connection in every exported tool."""
@@ -107,13 +119,12 @@ def connection(target: Target) -> Connection:
 
 def host_list(item: Connection) -> str:
     """The hosts separated by commas, as libpq takes them in host= and PGHOST."""
-    return ",".join(host for host, _ in item.hosts)
+    return join_hosts(item.hosts)[0]
 
 
 def port_list(item: Connection) -> str:
     """One port when every host has the same, else one per host, as libpq takes them in port= and PGPORT."""
-    ports = [str(port) for _, port in item.hosts]
-    return ports[0] if len(set(ports)) == 1 else ",".join(ports)
+    return join_hosts(item.hosts)[1]
 
 
 def one_port(item: Connection) -> tuple[str, int]:
@@ -137,19 +148,45 @@ def tls_settings(item: Connection) -> dict[str, str]:
 def jdbc_url(item: Connection, *, current_schema: bool = False, tls: bool = True) -> str:
     """The pgjdbc URL; with current_schema, the schema comes first on the search path, as on the server.
 
-    Without tls the URL leaves the TLS settings to the driver properties.
+    pgjdbc decodes the database name and every value of the parameters as x-www-form-urlencoded (a + is a
+    space), so each is encoded in that form: a database named a+b reads back as a+b when the URL is imported.
+    pgjdbc passes currentSchema to the server as search_path verbatim, so the schema is quoted inside the
+    value when PostgreSQL would fold it to lower case. Without tls the URL leaves the TLS settings to the
+    driver properties.
     """
     parameters = []
     if current_schema:
-        parameters.append(f"currentSchema={item.schema},public")
+        parameters.append(f"currentSchema={quote(_schema_as_sql(item.schema), safe='')},public")
     if tls:  # pgjdbc decodes the values: a path may hold spaces or backslashes
         parameters.extend(f"{key}={quote(value, safe='/:')}" for key, value in tls_settings(item).items())
     query = "?" + "&".join(parameters) if parameters else ""
     authority = ",".join(f"{host}:{port}" for host, port in item.hosts)  # pgjdbc tries them in turn too
-    return f"jdbc:postgresql://{authority}/{item.dbname}{query}"
+    return f"jdbc:postgresql://{authority}/{quote(item.dbname, safe='')}{query}"
 
 
 # --- libpq: psql, pgcli and every other tool on libpq read ~/.pg_service.conf ------------------------
+
+# A schema PostgreSQL reads as it is, without quotes: lower-case letters, digits and _, from a letter or an underscore.
+_PLAIN_SCHEMA = re.compile(r"[a-z_][a-z0-9_]*")
+# What the server reads specially inside an options value: whitespace separates options, a backslash escapes.
+_ESCAPED = re.compile(r"[\s\\]")
+
+
+def _schema_as_sql(schema: str) -> str:
+    """The schema as the server writes it into search_path: bare when PostgreSQL keeps its case, else in double quotes.
+
+    Unquoted, PostgreSQL folds Billing to billing and splits at what is not a letter, a digit or _.
+    """
+    return schema if _PLAIN_SCHEMA.fullmatch(schema) else quote_ident(schema)
+
+
+def search_path_option(schema: str) -> str:
+    """`search_path=<schema>,public` for an options setting (libpq, Npgsql): the schema first, as on the server.
+
+    The schema is quoted when it needs it, as the server's own SET search_path quotes it. Inside an options
+    value the server separates options at whitespace and reads a backslash as an escape, so both are escaped.
+    """
+    return "search_path=" + _ESCAPED.sub(r"\\\g<0>", _schema_as_sql(schema)) + ",public"
 
 
 def pg_service(items: Sequence[Connection], existing: str) -> str:
@@ -178,7 +215,7 @@ def pg_service(items: Sequence[Connection], existing: str) -> str:
         out.extend(["", EXPORTED, f"[{item.key}]", f"host={host_list(item)}", f"port={port_list(item)}"])
         out.extend([f"dbname={item.dbname}", f"user={item.user}"])
         out.extend(f"{key}={value}" for key, value in tls_settings(item).items())
-        out.append(f"options=-c search_path={item.schema},public")  # as the server does: the schema first
+        out.append(f"options=-c {search_path_option(item.schema)}")  # as the server does: the schema first
     return "\n".join(out).lstrip("\n") + "\n"
 
 
@@ -385,11 +422,6 @@ def pgadmin(items: Sequence[Connection], passfile: str) -> str:
     return json.dumps({"Servers": servers}, indent=2, ensure_ascii=False) + "\n"
 
 
-def quote_ident(name: str) -> str:
-    """An SQL name in double quotes, the quotes inside doubled."""
-    return '"' + name.replace('"', '""') + '"'
-
-
 # --- VS Code extensions: PostgreSQL by Microsoft and SQLTools ------------------------------------------
 
 OURS = "pg-mcp-"  # the prefix of the ids an export gives to the PostgreSQL extension's groups and connections
@@ -417,7 +449,7 @@ def vscode_pgsql(items: Sequence[Connection], settings: dict[str, Any]) -> dict[
             "database": item.dbname,
             "user": item.user,
             "authenticationType": "SqlLogin",
-            "options": f"-c search_path={item.schema},public",
+            "options": f"-c {search_path_option(item.schema)}",
             **tls_settings(item),
         }
         saved.append(entry)
@@ -638,15 +670,22 @@ def write(export: Export) -> list[str]:
         discard(staged)
         raise ExportRefusedError(t("import.cannot_write", path=path, error=exc)) from exc
     lines: list[str] = []
-    for number, (path, real, temporary) in enumerate(staged):
-        try:
-            backup = place((path, real, temporary))
-        except OSError as exc:
-            discard(staged[number:])
-            raise ExportRefusedError("\n".join([*lines, t("export.cannot_place", path=path, error=exc)])) from exc
-        lines.append(
-            t("import.written", path=path) if backup is None else t("import.written_backup", path=path, backup=backup)
-        )
+    with staged_write() as files:
+        for number, one in enumerate(staged):
+            try:
+                backup = files.place(one)
+            except OSError as exc:
+                discard(staged[number:])
+                said = [t("export.cannot_place", path=one[0], error=exc)]
+                if number:  # the files placed before it were taken back by the block: as the promise says
+                    said.append(t("export.taken_back"))
+                raise ExportRefusedError("\n".join(said)) from exc
+            path = one[0]
+            lines.append(
+                t("import.written", path=path)
+                if backup is None
+                else t("import.written_backup", path=path, backup=backup)
+            )
     return [*lines, export.next_step]
 
 

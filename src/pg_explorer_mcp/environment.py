@@ -27,3 +27,17 @@ def with_legacy_names(env: Mapping[str, str]) -> dict[str, str]:
 
 def _new(name: str) -> str:
     return PREFIX + name[len(LEGACY_PREFIX) :]
+
+
+def whole(env: Mapping[str, str], name: str) -> int | None:
+    """The whole number an environment variable names; None when it is not set, empty, or not a whole number.
+
+    What a wrong value costs is the caller's decision, and the callers differ on purpose: a connection
+    setting makes the database not configured (db), a budget warns and takes its default, a pool takes
+    its default in silence. One reading of the variable, so that "ten", "" and "²" mean the same in all.
+
+    isdecimal, not isdigit: "²" is a digit to isdigit and no number to int; a sign is not a whole number
+    either, so "-5" is a wrong value, not a negative timeout.
+    """
+    raw = env.get(name, "").strip()
+    return int(raw) if raw.isdecimal() else None

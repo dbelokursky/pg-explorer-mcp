@@ -16,9 +16,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Union
 
-from . import __version__, diagram, health, passwords
+from . import __version__, diagram, health, i18n, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
-from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows
+from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows, quote_ident
 from .glossary import Glossary
 from .i18n import current, number, plural, t
 from .queries import SavedQueries
@@ -64,6 +64,128 @@ PROFILES: dict[str, tuple[str, ...]] = {
 DEFAULT_PROFILE = "explore"
 DEFAULT_NAME = "pg"  # the entry install.py writes; further databases are pg-<name>
 STRICTEST_PROFILE = "schema"
+
+# What each tool is called and says of itself, the same whichever entry offers it: the single database's
+# or the stands' (ADR 0006: a tool keeps its name and its meaning). The numbers in a description are the
+# limits the tools answer by.
+TOOL_TEXTS: dict[str, tuple[str, Callable[..., str]]] = {
+    "status": (
+        "tool.status.title",
+        lambda stands_note=False: t("tool.status.description") + (" " + t("stands.status_note") if stands_note else ""),
+    ),
+    "list_schemas": ("tool.list_schemas.title", lambda: t("tool.list_schemas.description")),
+    "list_tables": ("tool.list_tables.title", lambda: t("tool.list_tables.description", limit=LIST_TABLES_LIMIT)),
+    "search_schema": ("tool.search_schema.title", lambda: t("tool.search_schema.description", limit=SEARCH_LIMIT)),
+    "describe_table": ("tool.describe_table.title", lambda: t("tool.describe_table.description")),
+    "compare_schema": ("tool.compare_schema.title", lambda: t("tool.compare_schema.description")),
+    "schema_diagram": ("tool.schema_diagram.title", lambda: t("tool.schema_diagram.description")),
+    "db_health": ("tool.db_health.title", lambda: t("tool.db_health.description")),
+    "sample_rows": (
+        "tool.sample_rows.title",
+        lambda: t("tool.sample_rows.description", default=SAMPLE_ROWS_DEFAULT, limit=SAMPLE_ROWS_LIMIT),
+    ),
+    "explain_query": (
+        "tool.explain_query.title",
+        lambda analyze=False: t(
+            "tool.explain_query.description_analyze" if analyze else "tool.explain_query.description"
+        ),
+    ),
+    "run_select": ("tool.run_select.title", lambda: t("tool.run_select.description", limit=RUN_SELECT_LIMIT)),
+    "run_saved_query": (
+        "tool.run_saved_query.title",
+        lambda: t("tool.run_saved_query.description", limit=RUN_SELECT_LIMIT),
+    ),
+}
+
+
+def tool_text(name: str, **options: Any) -> dict[str, Any]:
+    """The title and the description of a tool, in the current language; the options go to its description.
+
+    A dict, to be unpacked into Tool(): what a tool is called is one fact, written once for both modes.
+    """
+    title, describe = TOOL_TEXTS[name]
+    return {"title": t(title), "description": describe(**options)}
+
+
+def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str, ...]:
+    """The tools status names: a profile's conditional tool counts only when it is configured."""
+    return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+
+
+def argument(key: str, *, type: str = "string", **text: Any) -> dict[str, Any]:
+    """A tool's argument: a string, described by the text argument.<key> with its placeholders filled from text.
+
+    type makes it another kind, as the boolean analyze of explain_query.
+
+    The name of the argument is the last word of the key: argument("table") says argument.table.
+    """
+    return {"type": type, "description": t(f"argument.{key}", **text)}
+
+
+def saved_query_tool(
+    saved: SavedQueries | None,
+    properties: dict[str, Any],
+    handle: Callable[[SavedQueries], Callable[[dict[str, Any]], Answer]],
+    *,
+    required: tuple[str, ...],
+) -> list[Tool]:
+    """run_saved_query when the group saved queries, nothing when it did not: a conditional tool is offered only then.
+
+    handle gets the queries the tool may call, which are there by now; the tool is built in one place for both modes.
+    """
+    if saved is None or not saved.queries:
+        return []
+    return [
+        Tool(
+            name="run_saved_query",
+            **tool_text("run_saved_query"),
+            properties=properties,
+            required=required,
+            handler=handle(saved),
+        )
+    ]
+
+
+def finish(tools: list[Tool], names: Sequence[str], *, budget: int, query_log: QueryLog, **extra: Any) -> list[Tool]:
+    """The tools the profile names, in the order they were built, each with the budget, the query log and the rest."""
+    present = [tool for tool in tools if tool.name in names]
+    return [replace(tool, budget=budget, query_log=query_log, **extra) for tool in present]
+
+
+def schema_of(value: Any, text: str | Callable[[], str] = "error.schema") -> str | None:
+    """The schema argument as every tool takes it: None when left out, else the name without spaces or quotes.
+
+    Anything else, a number or a list, is refused with the text, which says what omitting the argument does;
+    a callable text is called only then, for a message that costs a query.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t(text) if isinstance(text, str) else text())
+    return value.strip().strip('"') or None
+
+
+def database_of(value: Any) -> str | None:
+    """The database argument as the registry takes it: None when left out, else the name without spaces.
+
+    Not a string is refused, as a schema that is not one is (schema_of).
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolError(t("error.database"))
+    return value.strip() or None
+
+
+def limit_property() -> dict[str, Any]:
+    """The limit argument of sample_rows: from one row to the most the tool shows."""
+    return {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": SAMPLE_ROWS_LIMIT,
+        "description": t("argument.limit", limit=SAMPLE_ROWS_LIMIT, default=SAMPLE_ROWS_DEFAULT),
+    }
+
 
 # MCP tool annotations: clients may run read-only tools without asking the user. destructiveHint and
 # idempotentHint mean something only when readOnlyHint is false, so they are left out; the title goes
@@ -369,19 +491,18 @@ def build_tools(
     query_log = query_log or QueryLog(None)
     names = PROFILES[profile]
     # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    offered = tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+    offered = offered_tools(names, saved)
     analyze = profile == "analyst"
-    table_argument = {"type": "string", "description": t("argument.table")}
-    schema_argument = {"type": "string", "description": t("argument.schema")}
-    query_argument = {"type": "string", "description": t("argument.query")}
-    explain_properties: dict[str, Any] = {"query": query_argument}
+    table = argument("table")
+    schema = argument("schema")
+    query = argument("query")
+    explain_properties: dict[str, Any] = {"query": query}
     if analyze:
-        explain_properties["analyze"] = {"type": "boolean", "description": t("argument.analyze")}
+        explain_properties["analyze"] = argument("analyze", type="boolean")
     tools = [
         Tool(
             name="status",
-            title=t("tool.status.title"),
-            description=t("tool.status.description"),
+            **tool_text("status"),
             properties={},
             handler=lambda _args: status(
                 db,
@@ -398,33 +519,29 @@ def build_tools(
         ),
         Tool(
             name="list_tables",
-            title=t("tool.list_tables.title"),
-            description=t("tool.list_tables.description", limit=LIST_TABLES_LIMIT),
+            **tool_text("list_tables"),
             properties={"schema": {"type": "string", "description": t("tool.list_tables.schema")}},
             handler=lambda args: list_tables(db, args.get("schema"), glossary=glossary),
         ),
         Tool(
             name="search_schema",
-            title=t("tool.search_schema.title"),
-            description=t("tool.search_schema.description", limit=SEARCH_LIMIT),
-            properties={"text": {"type": "string", "description": t("argument.text")}, "schema": schema_argument},
+            **tool_text("search_schema"),
+            properties={"text": argument("text"), "schema": schema},
             required=("text",),
             handler=lambda args: search_schema(db, args.get("text"), args.get("schema"), glossary=glossary),
         ),
         Tool(
             name="describe_table",
-            title=t("tool.describe_table.title"),
-            description=t("tool.describe_table.description"),
-            properties={"table": table_argument, "schema": schema_argument},
+            **tool_text("describe_table"),
+            properties={"table": table, "schema": schema},
             required=("table",),
             handler=lambda args: describe_table(db, args.get("table"), args.get("schema"), glossary=glossary),
         ),
         Tool(
             name="schema_diagram",
-            title=t("tool.schema_diagram.title"),
-            description=t("tool.schema_diagram.description"),
+            **tool_text("schema_diagram"),
             properties={
-                "schema": {"type": "string", "description": t("argument.schema_diagram")},
+                "schema": argument("schema_diagram"),
                 **diagram_properties(),
             },
             handler=lambda args: schema_diagram(
@@ -433,25 +550,18 @@ def build_tools(
         ),
         Tool(
             name="db_health",
-            title=t("tool.db_health.title"),
-            description=t("tool.db_health.description"),
-            properties={"schema": schema_argument},
+            **tool_text("db_health"),
+            properties={"schema": schema},
             handler=lambda args: db_health(db, args.get("schema")),
         ),
         Tool(
             name="sample_rows",
-            title=t("tool.sample_rows.title"),
-            description=t("tool.sample_rows.description", default=SAMPLE_ROWS_DEFAULT, limit=SAMPLE_ROWS_LIMIT),
+            **tool_text("sample_rows"),
             properties={
-                "table": table_argument,
-                "schema": schema_argument,
-                "columns": {"type": "string", "description": t("argument.columns")},
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": SAMPLE_ROWS_LIMIT,
-                    "description": t("argument.limit", limit=SAMPLE_ROWS_LIMIT, default=SAMPLE_ROWS_DEFAULT),
-                },
+                "table": table,
+                "schema": schema,
+                "columns": argument("columns"),
+                "limit": limit_property(),
             },
             required=("table",),
             handler=lambda args: sample_rows(
@@ -460,37 +570,26 @@ def build_tools(
         ),
         Tool(
             name="explain_query",
-            title=t("tool.explain_query.title"),
-            description=t("tool.explain_query.description_analyze" if analyze else "tool.explain_query.description"),
+            **tool_text("explain_query", analyze=analyze),
             properties=explain_properties,
             required=("query",),
             handler=lambda args: explain_query(db, args.get("query"), args.get("analyze") if analyze else None),
         ),
         Tool(
             name="run_select",
-            title=t("tool.run_select.title"),
-            description=t("tool.run_select.description", limit=RUN_SELECT_LIMIT),
-            properties={"query": query_argument},
+            **tool_text("run_select"),
+            properties={"query": query},
             required=("query",),
             handler=lambda args: run_select(db, args.get("query")),
         ),
-        *(
-            []
-            if saved is None or not saved.queries
-            else [
-                Tool(
-                    name="run_saved_query",
-                    title=t("tool.run_saved_query.title"),
-                    description=t("tool.run_saved_query.description", limit=RUN_SELECT_LIMIT),
-                    properties={"name": {"type": "string", "description": t("argument.saved_query")}},
-                    required=("name",),
-                    handler=lambda args: run_saved_query(db, saved, args.get("name")),
-                )
-            ]
+        *saved_query_tool(
+            saved,
+            {"name": argument("saved_query")},
+            lambda queries: lambda args: run_saved_query(db, queries, args.get("name")),
+            required=("name",),
         ),
     ]
-    present = [tool for tool in tools if tool.name in names]
-    return [replace(tool, budget=budget, query_log=query_log) for tool in present]
+    return finish(tools, names, budget=budget, query_log=query_log)
 
 
 def glossary_and_queries_warnings(glossary: Glossary | None, saved: SavedQueries | None) -> list[str]:
@@ -537,6 +636,111 @@ def password_lines(db: Database, *, with_store: bool = True) -> tuple[list[str],
     return about, warned
 
 
+def status_head(install_dir: str, *, name: str) -> list[str]:
+    """The lines every status starts with: the server's version, its name, that it only reads."""
+    return [
+        t("status.version", version=__version__, python=platform.python_version(), path=install_dir),
+        t("status.name", name=name),
+        t("status.read_only"),
+    ]
+
+
+def status_tail(
+    profile: str, names: Sequence[str], query_log: QueryLog, *, glossary: Glossary | None, saved: SavedQueries | None
+) -> list[str]:
+    """The profile, the language, the query log, then the glossary and the saved queries: both statuses end so."""
+    return [
+        t("status.profile", profile=profile, tools=", ".join(names)),
+        t("status.language", language=current()),
+        query_log.describe(),
+        *catalog_lines(
+            "status.glossary",
+            glossary.entries if glossary is not None else (),
+            "glossary.entries",
+            glossary.paths if glossary is not None else (),
+        ),
+        *catalog_lines(
+            "status.queries",
+            saved.queries if saved is not None else (),
+            "queries.entries",
+            saved.paths if saved is not None else (),
+        ),
+    ]
+
+
+def catalog_lines(key: str, entries: Sequence[Any], plural_key: str, paths: Sequence[Any]) -> list[str]:
+    """What a catalog holds and where, when it holds anything; the glossary and the queries differ in texts only."""
+    if not entries:
+        return []
+    return [
+        t(
+            key,
+            entries=plural(plural_key, len(entries)),
+            path=", ".join(str(path) for path in paths),
+        )
+    ]
+
+
+def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
+    """The lines of a database that answered: which one it is, and the limits its answers obey.
+
+    The first survives the cut of a small answer budget (budget.Keep): it is what the answer is asked for,
+    and install.py reads it to tell whether the server is ready (ready, below).
+    """
+    return [
+        Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"])),
+        t(
+            "status.limits",
+            read_only=info["read_only"],
+            timeout=info["statement_timeout"],
+            tables=LIST_TABLES_LIMIT,
+            budget=budget,
+        ),
+    ]
+
+
+def ready(status: str) -> bool:
+    """Whether the status text reports a connection, in whichever language the server speaks.
+
+    The lines connected_lines and the stands status start with are known here alone, so this is the one
+    reading of a status that tells a server started (install.py --check) from one that did not. An entry
+    for many stands connects to none until asked about one, and the stands may be out of reach (behind a
+    VPN, say): for it, finding stands in the registry is enough.
+    """
+    keys = ("status.connected", "status.stands")
+    markers = tuple(i18n.CATALOG[language][key].partition("{")[0] for language in i18n.LANGUAGES for key in keys)
+    return any(line.startswith(markers) for line in status.splitlines())
+
+
+def status_frame(
+    install_dir: str,
+    *,
+    name: str,
+    profile: str,
+    names: Sequence[str],
+    query_log: QueryLog,
+    glossary: Glossary | None,
+    saved: SavedQueries | None,
+    lead: Sequence[str],
+    about: Sequence[str],
+    complained: Sequence[str],
+) -> list[str]:
+    """The frame of both statuses: the head, what is asked about (lead), the passwords (about), the tail, the warnings.
+
+    Each complaint becomes a warning line; the glossary's and the saved queries' own warnings join them there.
+    Their files are re-read before the tail counts them, so the count and the warnings speak of one state of
+    the files: status used to count the entries read at start-up and warn about a line of the file as it was now.
+    """
+    complained = (*complained, *glossary_and_queries_warnings(glossary, saved))
+    return [
+        *status_head(install_dir, name=name),
+        *lead,
+        *about,
+        *status_tail(profile, names, query_log, glossary=glossary, saved=saved),
+        *(t("status.warning", warning=warning) for warning in complained),
+    ]
+
+
 def status(
     db: Database,
     install_dir: str,
@@ -550,63 +754,26 @@ def status(
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
 ) -> list[str]:
-    """The status answer: server, target, profile, language, limits and warnings.
-
-    The line about the database survives the cut of a small answer budget (budget.Keep): it is what the
-    answer is asked for, and install.py reads it to tell whether the server is ready.
-    """
+    """The status answer: server, target, profile, language, limits and warnings."""
     about, password_warnings = password_lines(db)
-    lines = [
-        t("status.version", version=__version__, python=platform.python_version(), path=install_dir),
-        t("status.name", name=name),
-        t("status.read_only"),
-        t("status.target", target=db.describe_target()),
-        *about,
-        t("status.profile", profile=profile, tools=", ".join(names)),
-        t("status.language", language=current()),
-        query_log.describe(),
-        *(
-            [
-                t(
-                    "status.glossary",
-                    entries=plural("glossary.entries", len(glossary.entries)),
-                    path=", ".join(str(path) for path in glossary.paths),
-                )
-            ]
-            if glossary is not None and glossary.entries
-            else []
-        ),
-        *(
-            [
-                t(
-                    "status.queries",
-                    entries=plural("queries.entries", len(saved.queries)),
-                    path=", ".join(str(path) for path in saved.paths),
-                )
-            ]
-            if saved is not None and saved.queries
-            else []
-        ),
-    ]
-    complained = (*warnings, *password_warnings, *glossary_and_queries_warnings(glossary, saved))
-    lines.extend(t("status.warning", warning=warning) for warning in complained)
+    lines = status_frame(
+        install_dir,
+        name=name,
+        profile=profile,
+        names=names,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+        lead=[t("status.target", target=db.describe_target())],
+        about=about,
+        complained=(*warnings, *password_warnings),
+    )
     try:
         info = db.server_info()
     except DatabaseUnavailableError as exc:
         lines.append(Keep(t("status.unavailable", reason=exc)))
         return lines
-    lines.append(
-        Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"]))
-    )
-    lines.append(
-        t(
-            "status.limits",
-            read_only=info["read_only"],
-            timeout=info["statement_timeout"],
-            tables=LIST_TABLES_LIMIT,
-            budget=budget,
-        )
-    )
+    lines.extend(connected_lines(info, budget))
     return lines
 
 
@@ -614,9 +781,7 @@ def list_tables(
     db: Database, schema: Any | None, schemas: Sequence[str] | None = None, glossary: Glossary | None = None
 ) -> list[str]:
     """Readable tables, or with schemas (on a stand) the tables of those schemas."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    schema = schema.strip().strip('"') if schema else None
+    schema = schema_of(schema)
     if glossary is not None:
         glossary.refresh()  # an edited glossary shows up without a restart, as the stands registry does
     if schemas is None:
@@ -652,14 +817,13 @@ def search_schema(
     """Matches of text; on a stand, schemas keeps to the registry's, and limit shares the matches among stands."""
     if not isinstance(text, str) or not text.strip():
         raise ToolError(t("error.text"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
+    schema = schema_of(schema, "error.schema_search")
     fragment = text.strip()
     if glossary is not None:
         glossary.refresh()
     params: dict[str, Any] = {
         "patterns": _like_patterns(fragment),
-        "schema": schema.strip().strip('"') if schema else None,
+        "schema": schema,
         "limit": limit + 1,
     }
     if schemas is None:
@@ -770,12 +934,14 @@ def describe_table(db: Database, table: Any, schema: Any, glossary: Glossary | N
         lines.append(f"  {line}")
     constraints = db.query(CONSTRAINTS_SQL, oid=oid)
     _section(lines, t("describe.constraints"), (f"{name}: {shorten(definition)}" for name, definition in constraints))
-    referenced_by = db.query(REFERENCED_BY_SQL, oid=oid, limit=REFERENCED_BY_LIMIT)
+    referenced_by = db.query(REFERENCED_BY_SQL, oid=oid, limit=REFERENCED_BY_LIMIT + 1)
     _section(
         lines,
         t("describe.referenced_by"),
-        (f"{source}: {shorten(definition)}" for source, definition in referenced_by),
+        (f"{source}: {shorten(definition)}" for source, definition in referenced_by[:REFERENCED_BY_LIMIT]),
     )
+    if len(referenced_by) > REFERENCED_BY_LIMIT:
+        lines.append(t("describe.more", limit=REFERENCED_BY_LIMIT))  # said, as list_tables says it
     indexes = db.query(INDEXES_SQL, oid=oid)
     _section(lines, t("describe.indexes"), (shorten(definition) for (definition,) in indexes))
     return lines
@@ -788,8 +954,8 @@ def sample_rows(db: Database, table: Any, schema: Any, columns: Any, limit: Any)
     chosen = _choose_columns(available, columns, f"{schema_name}.{relation}")
     count = _whole_number(limit, "limit", SAMPLE_ROWS_DEFAULT, 1, SAMPLE_ROWS_LIMIT)
     # Every name comes from the catalog and is quoted, so this string cannot smuggle SQL in.
-    columns_sql = ", ".join(map(_quote_ident, chosen))
-    sql = f"SELECT {columns_sql} FROM {_quote_ident(schema_name)}.{_quote_ident(relation)}"  # noqa: S608
+    columns_sql = ", ".join(map(quote_ident, chosen))
+    sql = f"SELECT {columns_sql} FROM {quote_ident(schema_name)}.{quote_ident(relation)}"  # noqa: S608
     found = db.read_rows(sql, count)
     return [f"{schema_name}.{relation}:", *_shown(found)]
 
@@ -828,13 +994,17 @@ def schema_diagram(
         else:
             what = t("diagram.of_table_alone", table=name)
     else:
-        if not isinstance(schema, str) or not schema.strip():
-            raise ToolError(t("diagram.need_schema", visible=_visible_schemas(db)))
-        name = schema.strip().strip('"')
-        model = diagram.of_schema(db, name)
+
+        def need_schema() -> str:
+            return t("diagram.need_schema", visible=_visible_schemas(db))
+
+        wanted = schema_of(schema, need_schema)
+        if wanted is None:
+            raise ToolError(need_schema())
+        model = diagram.of_schema(db, wanted)
         if not model.tables:
-            raise ToolError(_closed_schema(db, name))
-        what = t("diagram.of_schema", schema=name)
+            raise ToolError(_closed_schema(db, wanted))
+        what = t("diagram.of_schema", schema=wanted)
     tables = plural("diagram.tables", len(model.tables))
     relationships = plural("diagram.relationships", len(model.foreign_keys))
     summary = t("diagram.summary", what=what, tables=tables, relationships=relationships)
@@ -863,9 +1033,7 @@ def _visible_schemas(db: Database) -> str:
 
 def db_health(db: Database, schema: Any = None, schemas: Sequence[str] | None = None) -> list[str]:
     """The database's health, as health.report gathers it; the schema narrows the reading."""
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema"))
-    return health.report(db, schema.strip().strip('"') if schema else None, schemas)
+    return health.report(db, schema_of(schema), schemas)
 
 
 def explain_query(db: Database, query: Any, analyze: Any, schemas: Sequence[str] | None = None) -> list[str]:
@@ -1025,10 +1193,8 @@ def split_name(table: Any, schema: Any) -> tuple[str, str | None]:
     """
     if not isinstance(table, str) or not table.strip():
         raise ToolError(t("error.table"))
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        raise ToolError(t("error.schema_search"))
     whole = table.strip()
-    given = schema.strip().strip('"') if schema else None
+    given = schema_of(schema, "error.schema_search")
     carried, bare = split_qualified(whole)
     if carried is not None and (given is None or carried.strip().strip('"').lower() == given.lower()):
         return bare.strip().strip('"'), carried.strip().strip('"') if given is None else given
@@ -1155,10 +1321,6 @@ def _flag(value: Any, name: str) -> bool:
     if isinstance(value, str) and value.strip().lower() in ("true", "false", "yes", "no", "1", "0"):
         return value.strip().lower() in ("true", "yes", "1")
     raise ToolError(t("error.flag", name=name))
-
-
-def _quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _shown(found: Rows) -> list[str]:

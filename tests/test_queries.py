@@ -9,7 +9,7 @@ import pytest
 
 from pg_explorer_mcp import i18n
 from pg_explorer_mcp.db import Database
-from pg_explorer_mcp.queries import SavedQueries, default_file
+from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.tools import ToolError, build_tools
 from tests.helpers import ROOT
 
@@ -78,7 +78,7 @@ class TestReading:
     def test_the_default_file_lives_beside_the_glossary(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HOME", "/home/anna")
         folder = "pg-explorer-mcp" if sys.platform == "win32" else ".pg-explorer-mcp"
-        assert default_file({}).parts[-2:] == (folder, "queries.conf")
+        assert SavedQueries.from_env({}).paths[0].parts[-2:] == (folder, "queries.conf")
 
 
 class TestTheTool:

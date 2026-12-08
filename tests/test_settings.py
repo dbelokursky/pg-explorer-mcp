@@ -7,13 +7,13 @@ import ssl
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pg8000.exceptions
 import pytest
 
 from pg_explorer_mcp import db, passwords
-from pg_explorer_mcp.db import Database, DatabaseUnavailableError, Settings
+from pg_explorer_mcp.db import Database, DatabaseUnavailableError, Endpoint, QueryFailedError, Settings
 from pg_explorer_mcp.passwords import read_pgpass
 
 
@@ -157,6 +157,8 @@ def test_no_route_to_the_host_points_at_the_vpn() -> None:
         (failure("x", TimeoutError()), True),
         (failure("x", OSError(errno.ENETUNREACH, "Network is unreachable")), True),
         (socket.timeout("timed out"), True),
+        (failure("network error", socket.timeout("timed out")), True),  # what the driver gives from its second read on
+        (failure("network error", TimeoutError()), True),
         (failure("x", ssl.SSLError("wrong version number")), False),
         (failure({"C": "28P01", "M": "password authentication failed"}), False),
         (failure("Server refuses SSL"), False),
@@ -220,6 +222,82 @@ def test_a_connection_whose_socket_is_elsewhere_still_gets_its_session_set_up() 
     assert conn.statements[0] == "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
 
 
+class FailingSetup(FakeConnection):
+    """A connection whose first statement of the session setup fails as the driver reports it; close() may fail too."""
+
+    def __init__(self, failure: Exception, *, close_fails: bool = False) -> None:
+        super().__init__()
+        self.failure = failure
+        self.close_fails = close_fails
+        self.closed = 0
+
+    def run(self, sql: str, **params: object) -> list[object]:  # noqa: ARG002
+        raise self.failure
+
+    def close(self) -> None:
+        self.closed += 1
+        if self.close_fails:
+            raise pg8000.exceptions.InterfaceError("network error")
+
+
+class Dropping(FakeConnection):
+    """A session that drops, as the driver reports it, at the first statement of its transaction; counts its close."""
+
+    def __init__(self, *, drops: bool) -> None:
+        super().__init__()
+        self.drops = drops
+        self.closed = 0
+
+    def execute_unnamed(self, sql: str) -> SimpleNamespace:
+        if self.drops:
+            self.drops = False
+            raise pg8000.exceptions.InterfaceError("network error")
+        return super().execute_unnamed(sql)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+class TestSessionSetup:
+    """The session is set up after the login: what fails there is a failure of the driver too (ADR 0001)."""
+
+    ENV: ClassVar[dict[str, str]] = {"PGUSER": "app", "PGPASSFILE": os.devnull}
+
+    def test_a_socket_that_times_out_during_the_setup_closes_the_session_and_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first read of an answer is outside pg8000's own try: the raw socket.timeout escaped as an internal
+        error, and the session was never closed."""
+        conn = FailingSetup(socket.timeout("timed out"))
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: conn)
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session: timed out") as caught:
+            Database(self.ENV).query("SELECT 1")
+        assert caught.value.host_down is True  # nothing answered: another login on that host would wait as long
+        assert conn.closed == 1
+
+    @pytest.mark.parametrize(
+        ("failure", "down"),
+        [
+            (socket.timeout("timed out"), True),
+            (pg8000.exceptions.InterfaceError("network error"), False),
+            (pg8000.exceptions.DatabaseError({"C": "54000", "M": "too many connections"}), False),
+        ],
+        ids=["socket-timeout", "network-error", "server-refused"],
+    )
+    def test_a_session_that_cannot_close_does_not_hide_why_the_setup_failed(
+        self,
+        failure: Exception,
+        down: bool,  # noqa: FBT001
+    ) -> None:
+        """close() of a session that is gone raises InterfaceError of its own: it used to replace the explanation."""
+        conn = FailingSetup(failure, close_fails=True)
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session") as caught:
+            db._prepared(conn, Settings.from_env(self.ENV))
+        assert conn.closed == 1
+        assert caught.value.__cause__ is failure
+        assert caught.value.host_down is down
+
+
 class TestEveryCallIsOneTransaction:
     """A pooler in transaction mode may serve each transaction from another session, or reset the session
     in between: a call pins one session with BEGIN and carries its limits with SET LOCAL."""
@@ -263,7 +341,7 @@ class TestEveryCallIsOneTransaction:
             raise pg8000.exceptions.DatabaseError({"C": "42P01", "M": f"{sql}: relation does not exist"})
 
         monkeypatch.setattr(connection, "execute_unnamed", refuse)
-        with pytest.raises(DatabaseUnavailableError if False else Exception, match="42P01"):
+        with pytest.raises(QueryFailedError, match="42P01"):
             db.query("SELECT * FROM nowhere")
         assert connection.statements[-1] == "ROLLBACK"  # the transaction is closed whatever happened in it
 
@@ -279,6 +357,41 @@ class TestEveryCallIsOneTransaction:
             "ROLLBACK",
         ]
 
+    def test_a_session_that_drops_once_costs_one_transact_and_a_second_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The retry belongs to the one skeleton of query and _read (db._transact): query() goes through it
+        once, and inside that one call the statement runs again on a session of its own."""
+        sessions: list[Dropping] = []
+
+        def opening(self: Database) -> Dropping:  # noqa: ARG001
+            sessions.append(Dropping(drops=len(sessions) == 0))
+            return sessions[-1]
+
+        monkeypatch.setattr(Database, "_connect", opening)
+        calls: list[str] = []
+        transact = Database._transact
+
+        def counting(self: Database, body: Any) -> Any:
+            calls.append("transact")
+            return transact(self, body)
+
+        monkeypatch.setattr(Database, "_transact", counting)
+        database = Database({"PGUSER": "app", "PGPASSFILE": os.devnull})
+        assert database.query("SELECT 1") == [[1]]
+        assert calls == ["transact"]  # one query is one transaction skeleton, the drop inside it included
+        assert len(sessions) == 2  # the statement ran on a second session within that one skeleton
+        assert (sessions[0].closed, sessions[1].closed) == (1, 0)  # the dropped one was closed first
+        assert sessions[0].statements[-2:] == [
+            "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = 5000",
+            "ROLLBACK",
+        ]
+        assert sessions[1].statements[-3:] == [
+            "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = 5000",
+            "SELECT 1",
+            "ROLLBACK",
+        ]
+
 
 class TestSeveralHosts:
     """PGHOST may list several hosts and PGPORT one port for all or one per host, as libpq takes them."""
@@ -291,12 +404,22 @@ class TestSeveralHosts:
         assert [(e.host, e.port) for e in s.endpoints] == [("h1", 6544), ("h2", 6545)]
         assert (s.host, s.port) == ("h1", 6544)  # the first, where one host is asked for
         assert db.split_hosts(",h2", "1") == [("localhost", 1), ("h2", 1)]  # an empty host is localhost, as in libpq
+        assert db.split_hosts("h", "65535") == [("h", 65535)]  # the first and the last port are ports
 
     @pytest.mark.parametrize(
         ("ports", "problem"),
-        [("1,2,3", "PGPORT='1,2,3' lists 3 ports for 2 hosts"), ("1,x", "PGPORT='1,x' is not a number")],
+        [
+            ("1,2,3", "PGPORT='1,2,3' lists 3 ports for 2 hosts"),
+            ("1,x", "PGPORT='1,x' is not a number"),
+            ("99999", "PGPORT='99999' is not a port number from 1 to 65535"),
+            ("-1", "PGPORT='-1' is not a port number from 1 to 65535"),
+            ("0", "PGPORT='0' is not a port number from 1 to 65535"),
+            ("65536", "PGPORT='65536' is not a port number from 1 to 65535"),
+            ("1,65536", "PGPORT='1,65536' is not a port number from 1 to 65535"),
+        ],
     )
     def test_ports_that_match_no_host_are_explained(self, ports: str, problem: str) -> None:
+        """A port out of range is refused here: accepted, pg8000 failed on it later and the hint blamed PGHOST."""
         assert problem in Database({"PGHOST": "h1,h2", "PGPORT": ports, "PGUSER": "app"}).describe_target()
 
     def test_each_host_reads_its_own_password_line(self, tmp_path: Path) -> None:
@@ -349,3 +472,71 @@ class TestSeveralHosts:
             Database({"PGUSER": "app", "PGPASSFILE": os.devnull, "PGHOST": "h1,h2"}).server_info()
         assert caught.value.host_down is True
         assert str(caught.value).count("Nothing accepts connections") == 2
+
+
+class TestConnectFailure:
+    """One place says what a failure to connect means, with the shape of the exception the driver gives (ADR 0001)."""
+
+    ENDPOINT = Endpoint("db.example", 5432, None, None)
+
+    def settings(self) -> Settings:
+        return Settings.from_env({"PGUSER": "app", "PGPASSFILE": os.devnull})
+
+    def test_a_scram_login_without_a_password_fails_on_none_decode_and_is_explained(self) -> None:
+        failure = db.connect_failure(
+            AttributeError("'NoneType' object has no attribute 'decode'"), self.settings(), self.ENDPOINT
+        )
+        assert failure is not None
+        assert failure.host_down is False
+        assert "Set the password with" in str(failure)
+
+    def test_the_same_error_with_a_password_set_is_the_drivers_own_bug(self) -> None:
+        endpoint = Endpoint("db.example", 5432, "s3cret", passwords.STORE)
+        assert db.connect_failure(AttributeError("boom"), self.settings(), endpoint) is None
+
+    def test_no_answer_and_a_dropped_connection_are_told_apart(self) -> None:
+        settings = self.settings()
+        refused = db.connect_failure(ConnectionRefusedError(61, "Connection refused"), settings, self.ENDPOINT)
+        dropped = db.connect_failure(RuntimeError("network error"), settings, self.ENDPOINT)
+        assert refused is not None
+        assert refused.host_down is True  # nothing answered: no other login on this host will do either
+        assert "Nothing accepts connections" in str(refused)
+        assert dropped is not None
+        assert dropped.host_down is False  # the host answered: it closed the connection, usually over a password
+        assert "closed it during the login" in str(dropped)
+
+    @pytest.mark.parametrize(
+        ("exc", "fragment"),
+        [
+            (socket.gaierror(8, "nodename nor servname"), "cannot be resolved"),
+            (socket.timeout("timed out"), "timed out"),
+            (RuntimeError({"C": "3D000", "M": "database missing"}), "does not exist"),
+            (RuntimeError({"C": "28000", "M": "no pg_hba.conf entry"}), "refused"),
+            (ssl.SSLError("SSL handshake failed"), "TLS"),
+        ],
+    )
+    def test_the_servers_answers_are_named_by_their_kind(self, exc: Exception, fragment: str) -> None:
+        failure = db.connect_failure(exc, self.settings(), self.ENDPOINT)
+        assert failure is not None
+        assert fragment in str(failure)
+
+    def test_a_timeout_the_driver_wrapped_as_a_network_error_is_a_silent_host(self) -> None:
+        """The same timeout came as a raw socket.timeout (down) and as InterfaceError("network error") (not down),
+        so the next login on the silent host was tried, and the stand cost a timeout per login (ADR 0006)."""
+        found = db.connect_failure(
+            failure("network error", socket.timeout("timed out")), self.settings(), self.ENDPOINT
+        )
+        assert found is not None
+        assert found.host_down is True
+        assert "timed out" in str(found)
+
+    def test_a_root_cert_that_is_not_there_is_a_tls_failure_not_a_refusal(self, tmp_path: Path) -> None:
+        """The SSL context is made before anything reaches the host: a missing PGSSLROOTCERT file escaped as a raw
+        FileNotFoundError, an internal error to the model."""
+        cert = tmp_path / "absent.pem"
+        env = {"PGUSER": "app", "PGPASSFILE": os.devnull, "PGSSLMODE": "verify-ca", "PGSSLROOTCERT": str(cert)}
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(env).server_info()
+        assert str(caught.value).startswith("TLS with localhost:5432 failed: [Errno 2] No such file or directory")
+        assert "Check PGSSLMODE and PGSSLROOTCERT" in str(caught.value)
+        assert caught.value.host_down is True  # every login of the entry has that root cert: no other is tried

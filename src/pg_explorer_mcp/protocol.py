@@ -78,7 +78,6 @@ class Server:
         self._tools = {tool.name: tool for tool in tools}
         self._order = [tool.name for tool in tools]
         self._info = {"name": name, "version": version}
-        self.protocol_version: str | None = None
         self._legacy: dict[str, Handler] = {
             "initialize": self._initialize,
             "ping": lambda _params: {},
@@ -99,7 +98,7 @@ class Server:
             return _encode(_error(None, PARSE_ERROR, f"Parse error: the message exceeds {MAX_MESSAGE_BYTES} bytes"))
         try:
             message = json.loads(line, parse_constant=_reject_constant)
-        except ValueError:
+        except (ValueError, RecursionError):  # nested deeper than the scanner goes, a line raises RecursionError
             return _encode(_error(None, PARSE_ERROR, "Parse error: the line is not valid JSON"))
         if isinstance(message, list):
             # Batches exist only in revision 2025-03-26; answering them costs nothing. An empty
@@ -159,17 +158,17 @@ class Server:
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
-        self.protocol_version = negotiate_protocol_version(requested)
+        version = negotiate_protocol_version(requested)
         client = params.get("clientInfo")
         client_name = client.get("name") if isinstance(client, dict) else None
         log.info(
             "initialize from %s: asked for %s, answering %s",
             client_name or "unknown client",
             requested,
-            self.protocol_version,
+            version,
         )
         return {
-            "protocolVersion": self.protocol_version,
+            "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": self._info,
             "instructions": self._instructions or t("server.instructions"),

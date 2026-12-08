@@ -11,6 +11,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from pg_explorer_mcp.stands import Registry, load_registry
+from pg_explorer_mcp.tools import Tool
+
 ROOT = Path(__file__).resolve().parents[1]
 RUN_PY = ROOT / "run.py"
 
@@ -92,3 +95,39 @@ def it_suffix() -> str:
     return os.environ.get("PG_EXPLORER_MCP_IT_SUFFIX") or (
         f"_{os.environ['PYTEST_XDIST_WORKER']}" if os.environ.get("PYTEST_XDIST_WORKER") else ""
     )
+
+
+# ---- The registry of stands the offline tests share: six stands on two hosts, read from a file in tmp_path ----
+
+STANDS_ON = {"PG_EXPLORER_MCP_STANDS": "*"}  # the switch that turns the registry on (ADR 0006)
+NAMES = (
+    "dev1.orders.billing",
+    "dev1.orders.shipping",
+    "dev1.archive.billing",
+    "dev2.orders.billing",
+    "dev2.orders.returns",
+    "ift1.orders.billing",
+)
+
+
+def sections(host: str = "db.example.com", port: str = "5432") -> str:
+    """stands.conf with every stand of NAMES on one host and port."""
+    return "".join(f"[{name}]\nhost={host}\nport={port}\n\n" for name in NAMES)
+
+
+def write(path: Path, text: str) -> Path:
+    """A file with the text in it, UTF-8; the path back, to be passed on."""
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def loaded(env: dict[str, str], files: list[Path]) -> Registry:
+    """The registry the env and the files describe; a test that gets None here meant something else."""
+    registry = load_registry(env, files)
+    assert registry is not None
+    return registry
+
+
+def by_name(tools: list[Tool]) -> dict[str, Tool]:
+    """The tools by name, as the model sees them."""
+    return {tool.name: tool for tool in tools}

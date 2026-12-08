@@ -27,18 +27,19 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from . import passwords
+from . import environment, passwords
 from .db import (
     DEFAULT_STATEMENT_TIMEOUT_MS,
     Counters,
     Database,
     OverdueError,
     Settings,
-    deadline,
     overdue,
     split_hosts,
+    worker,
 )
 from .i18n import plural, t
+from .watched import WatchedFiles, folder_file, parse_service_file, user_home
 
 DEFAULT_MAX_CONNECTIONS = 8
 DEFAULT_SOCKET_TIMEOUT_S = 10  # a dropped VPN should not hold the agent for long
@@ -47,7 +48,8 @@ MAX_STANDS_PER_CALL = (
     100  # stands one call asks at once: the answer has a section per stand, and the budget holds about that
 )
 _WILDCARDS = "*?["  # what makes an item of stands a pattern rather than a name
-_NAME = re.compile(r"[A-Za-z0-9_$-]+")
+# What a part of a stand.database.schema section may hold; the import and the registry agree on it.
+SECTION_PART = re.compile(r"[A-Za-z0-9_$-]+")
 _STAND_NUMBER = re.compile(r"(\D*)(\d*)(.*)")
 _RANGE = "\u2013"  # an en dash between the first and the last stand of a run
 _PASSWORD_LINE = re.compile(r"^\s*password\s*=", re.MULTILINE)
@@ -78,12 +80,12 @@ class Target:
     @property
     def name(self) -> str:
         """The registry's name of the connection: stand.database.schema."""
-        return f"{self.stand}.{self.database}.{self.schema}"
+        return section_name(self.stand, self.database, self.schema)
 
     @property
     def label(self) -> str:
         """How answers name it: stand / database / schema."""
-        return f"{self.stand} / {self.database} / {self.schema}"
+        return section_label(self.stand, self.database, self.schema)
 
     @property
     def address(self) -> str:
@@ -165,13 +167,33 @@ class Registry:
     targets: list[Target] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    paths: list[Path] = field(default_factory=list)  # every file looked at, present or not
-    state: dict[str, tuple[int, int] | None] = field(default_factory=dict)  # mtime and size per path
+    watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))  # every file looked at, present or not
     patterns: list[str] = field(default_factory=list)  # the PG_EXPLORER_MCP_STANDS patterns the stands were chosen by
+
+    @property
+    def paths(self) -> list[Path]:
+        """Every file looked at, present or not."""
+        return self.watched.paths
 
     def changed(self) -> bool:
         """Whether any of the files looked at has changed since the registry was read."""
-        return _state(self.paths) != self.state
+        return self.watched.changed()
+
+    def reread(self) -> Registry:
+        """The registry as its files read now, over the same files and the same patterns: a new one.
+
+        Never raises: what is wrong with a file becomes a warning of the new registry, in the order
+        the files are read. Pool.refresh() takes the new one when it has stands, and keeps this one
+        otherwise. A registry made to be read starts with the files and the patterns alone.
+        """
+        fresh = Registry(watched=WatchedFiles(self.paths), patterns=list(self.patterns))
+        seen: set[str] = set()
+        for path, text in fresh.watched.texts(fresh.warnings, "stands.unreadable"):
+            fresh.files.append(str(path))
+            fresh.targets.extend(_file_targets(path, text, fresh.patterns, seen, fresh.warnings))
+        if not fresh.targets:
+            fresh.warnings.append(t("stands.none_found", files=", ".join(map(str, fresh.paths))))
+        return fresh
 
     def stands(self) -> list[str]:
         """The stands of the registry, in the order status lists them."""
@@ -226,18 +248,19 @@ class Registry:
             )
         return stands
 
-    def target(self, stand: str, schema: Any, database: Any = None) -> Target:
+    def target(self, stand: str, schema: str | None, database: str | None = None) -> Target:
         """The connection for a schema of a stand; database only matters when the schema repeats.
 
         A schema the registry lacks is read through the login of a database that is read as a whole,
-        when every database in question is one; with several of them, database says which.
+        when every database in question is one; with several of them, database says which. Both come
+        as the tools read them (schema_of, database_of): a name, or None; a number is refused before.
         """
-        if not isinstance(schema, str) or not schema.strip():
+        if schema is None or not schema.strip():
             raise StandError(t("stands.no_schema_argument", stand=stand, schemas=self.schemas_hint(stand)))
         wanted = schema.strip().strip('"').lower()
         chosen = self.of_stand(stand)
         matches = [target for target in chosen if target.schema.lower() == wanted]
-        if isinstance(database, str) and database.strip():
+        if database is not None and database.strip():
             named = database.strip().lower()
             chosen = [target for target in chosen if target.database.lower() == named]
             if matches and not any(target in chosen for target in matches):
@@ -303,8 +326,8 @@ def stands_enabled(env: Mapping[str, str]) -> list[str] | None:
 
 def registry_files(env: Mapping[str, str]) -> list[Path]:
     """The stands file the import writes, then the user's own pg_service.conf."""
-    home = Path(env["APPDATA"]) if sys.platform == "win32" and env.get("APPDATA") else Path.home()
-    own = env.get("PG_EXPLORER_MCP_STANDS_FILE") or str(_own_registry(home))
+    home = user_home(env)
+    own = env.get("PG_EXPLORER_MCP_STANDS_FILE") or str(_own_registry(env))
     if env.get("PGSERVICEFILE"):
         service = env["PGSERVICEFILE"]
     elif sys.platform == "win32":
@@ -314,68 +337,27 @@ def registry_files(env: Mapping[str, str]) -> list[Path]:
     return [Path(own).expanduser(), Path(service).expanduser()]
 
 
-def _own_registry(home: Path) -> Path:
+def _own_registry(env: Mapping[str, str]) -> Path:
     """stands.conf in the folder of pg-explorer-mcp, or in that of pg-mcp 0.7.0 while only it has one."""
-    hidden = "" if sys.platform == "win32" else "."
-    new, old = (home / f"{hidden}{name}" / "stands.conf" for name in ("pg-explorer-mcp", "pg-mcp"))
+    new, old = (folder_file(env, "stands.conf", folder=name) for name in ("pg-explorer-mcp", "pg-mcp"))
     return old if old.exists() and not new.exists() else new
 
 
 def load_registry(
     env: Mapping[str, str], files: Sequence[Path] | None = None, patterns: Sequence[str] | None = None
 ) -> Registry | None:
-    """Read the stands; None when PG_EXPLORER_MCP_STANDS is off. Never raises: problems become warnings."""
-    patterns = stands_enabled(env) if patterns is None else list(patterns)
-    if patterns is None:
+    """Read the stands; None when PG_EXPLORER_MCP_STANDS is off. Never raises: problems become warnings.
+
+    The files are registry_files(env) unless a caller names them, and the patterns are what
+    PG_EXPLORER_MCP_STANDS asks for unless a caller names them: the export and install.py read every
+    stand whatever the switch says, and the tests read files of their own. The server's own registry
+    re-reads itself (Registry.reread) once it exists.
+    """
+    wanted = stands_enabled(env) if patterns is None else list(patterns)
+    if wanted is None:
         return None
     paths = list(registry_files(env) if files is None else files)
-    registry = Registry(paths=paths, state=_state(paths), patterns=list(patterns))
-    seen: set[str] = set()
-    for path in paths:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            continue
-        except (OSError, UnicodeDecodeError) as exc:
-            registry.warnings.append(t("stands.unreadable", path=path, error=exc))
-            continue
-        registry.files.append(str(path))
-        if _PASSWORD_LINE.search(text):
-            # A password written in the registry is clear text (ADR 0012); other users reading it is worse.
-            if _readable_by_others(path):
-                registry.warnings.append(t("stands.readable_by_others", path=path))
-            else:
-                registry.warnings.append(
-                    t("stands.password_in_registry", path=path, command=passwords.PASSWORD_COMMAND)
-                )
-        sections, problems = parse_service_file(text)
-        registry.warnings.extend(t("stands.bad_line", path=path, problem=problem) for problem in problems)
-        copies = exported_sections(text)
-        for name, options in sections.items():
-            if name in copies:
-                continue  # the stand itself is in another file, or was removed from it
-            target = _target(name, options, str(path), registry.warnings)
-            if target is None or target.name in seen:
-                continue
-            if any(fnmatch.fnmatchcase(target.stand, pattern) for pattern in patterns):
-                seen.add(target.name)
-                registry.targets.append(target)
-    if not registry.targets:
-        where = ", ".join(str(path) for path in (registry_files(env) if files is None else files))
-        registry.warnings.append(t("stands.none_found", files=where))
-    return registry
-
-
-def _state(paths: Sequence[Path]) -> dict[str, tuple[int, int] | None]:
-    return {str(path): _stamp(path) for path in paths}
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        found = path.stat()
-    except OSError:
-        return None
-    return found.st_mtime_ns, found.st_size
+    return Registry(watched=WatchedFiles(paths), patterns=wanted).reread()
 
 
 def _readable_by_others(path: Path) -> bool:
@@ -385,25 +367,6 @@ def _readable_by_others(path: Path) -> bool:
         return bool(path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO))
     except OSError:
         return False
-
-
-def parse_service_file(text: str) -> tuple[dict[str, dict[str, str]], list[str]]:
-    """Sections of a pg_service.conf file and the lines that could not be read."""
-    sections: dict[str, dict[str, str]] = {}
-    problems: list[str] = []
-    current: dict[str, str] | None = None
-    for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = sections.setdefault(line[1:-1].strip(), {})
-        elif "=" in line and current is not None:
-            key, _, value = line.partition("=")
-            current[key.strip().lower()] = value.strip()
-        else:
-            problems.append(t("stands.line", number=number))
-    return sections, problems
 
 
 def exported_sections(text: str) -> set[str]:
@@ -423,6 +386,52 @@ def export_uuid(name: str) -> str:
     return str(uuid.uuid5(EXPORT_NAMESPACE, name))
 
 
+def section_name(stand: str, database: str, schema: str) -> str:
+    """The registry's name of a connection, stand.database.schema: one rule for the registry and for the export."""
+    return f"{stand}.{database}.{schema}"
+
+
+def section_label(stand: str, database: str, schema: str) -> str:
+    """How answers name a connection: stand / database / schema."""
+    return f"{stand} / {database} / {schema}"
+
+
+@dataclass
+class Call:
+    """One tool call over the pool: the login the query log names, and how the call ended on each of its stands.
+
+    A thread that asks one stand of a call over several may finish after the call has answered (ADR 0006):
+    what it meets then belongs to no call. The call is the one place that says so: a note that comes
+    after the call answered is taken by none, and the next call begins with a call of its own.
+    """
+
+    login: Target | None = None
+    outcomes: dict[str, str] = field(default_factory=dict)  # stand -> how a call over several stands ended there
+
+    def note(self, stand: str, outcome: str) -> bool:
+        """How the call ended on a stand; False when the call has answered already, and the note is for no call.
+
+        By then the next call may have begun, and a stand it never asked would show up in its query log line.
+        """
+        if overdue():
+            return False
+        self.outcomes[stand] = outcome
+        return True
+
+    def answered(self, late: Sequence[str], outcome: str) -> None:
+        """The call answered without these stands: they are noted so, and the login is no one's from now on."""
+        self.outcomes.update(dict.fromkeys(late, outcome))
+        self.login = None
+
+    def log_context(self) -> dict[str, Any]:
+        """What the query log writes for the call: each stand's outcome, or the stand and schema of its login."""
+        if self.outcomes:
+            return {"stands": dict(self.outcomes)}  # a call over several stands: how it ended on each
+        if self.login is None:
+            return {}
+        return {"stand": self.login.stand, "schema": self.login.schema}
+
+
 class Pool:
     """Opens the registry's connections on demand and keeps only the most recently used ones.
 
@@ -431,7 +440,7 @@ class Pool:
     A stand that has not answered in time keeps its thread after the call has answered. The thread
     finishes its statement, and the next call that needs the session waits for it (Database), but
     the thread takes no new connection and changes nothing the next call reports: the login, the
-    outcomes and the rows in the query log are that call's own.
+    outcomes and the rows in the query log belong to the call (Call), not to the pool.
 
     A connection is made from the section as the registry holds it then. The registry is read again
     at every call: a section changed since gets another connection, and the old one is closed once
@@ -447,8 +456,7 @@ class Pool:
         self._held: list[tuple[Database, set[threading.Thread]]] = []  # put away, a thread of a call still on them
         self._lock = threading.RLock()
         self._counters = Counters()
-        self.current: Target | None = None
-        self.outcomes: dict[str, str] = {}  # stand -> how a call over several stands ended there
+        self.call = Call()  # the call in progress: what the query log names and what each stand answered
         self._named = {target.name: target for target in registry.targets}  # the sections as last read, by name
         # The server's password store (ADR 0012), as every Database of the pool will see it.
         self.passwords = passwords.current(env)
@@ -477,11 +485,11 @@ class Pool:
         with self._lock:
             database = self._pooled(target.name, env) or database
             self._open[target.name] = database
-            if deadline() is None:  # the call's own thread
-                self.current = target
-                self.trim()
-            else:  # a thread of a call over several stands, which keeps the connection until it ends
+            if worker():  # a thread of a call over several stands, which keeps the connection until it ends
                 self._users.setdefault(target.name, set()).add(threading.current_thread())
+            else:  # the call's own thread, with a time budget (db_health) or without one
+                self.call.login = target
+                self.trim()
         return database
 
     def _pooled(self, name: str, env: Mapping[str, str]) -> Database | None:
@@ -574,16 +582,13 @@ class Pool:
         """
         if not self.registry.changed():
             return False
-        fresh = load_registry(self._env, self.registry.paths, self.registry.patterns)
-        if fresh is not None and fresh.targets:
+        fresh = self.registry.reread()
+        if fresh.targets:
             self.registry = fresh
             self._named = {target.name: target for target in fresh.targets}
             return True
-        self.registry.state = _state(self.registry.paths)  # noted: no point re-reading until the next change
-        kept = [
-            *(fresh.warnings if fresh else []),
-            t("stands.reload_kept", files=", ".join(map(str, self.registry.paths))),
-        ]
+        self.registry.watched = WatchedFiles(self.registry.paths)  # noted: no point re-reading until the next change
+        kept = [*fresh.warnings, t("stands.reload_kept", files=", ".join(map(str, self.registry.paths)))]
         self.registry.warnings = kept
         return False
 
@@ -604,38 +609,44 @@ class Pool:
         database = self._open.get(self.current.name) if self.current else None
         return database.settings if database else None
 
+    @property
+    def current(self) -> Target | None:
+        """The call's login, for the query log and the tests; the call alone changes it."""
+        return self.call.login
+
+    @property
+    def outcomes(self) -> dict[str, str]:
+        """How the call ended on each of its stands, for the query log and the tests; the call alone writes it."""
+        return self.call.outcomes
+
     def log_context(self) -> dict[str, Any]:
         """What the query log writes for a call: the stand, or each stand's outcome."""
-        if self.outcomes:
-            return {"stands": dict(self.outcomes)}  # a call over several stands: how it ended on each
-        if self.current is None:
-            return {}
-        return {"stand": self.current.stand, "schema": self.current.schema}
+        return self.call.log_context()
 
     def note(self, stand: str, outcome: str) -> None:
-        """How a call over several stands ended on a stand, unless the call has answered without it.
-
-        By then the next call may have begun, and a stand it never asked would show up in its query log line.
-        """
+        """How a call over several stands ended on a stand, unless the call has answered without it."""
         with self._lock:
-            if not overdue():
-                self.outcomes[stand] = outcome
+            self.call.note(stand, outcome)
+
+    def answered(self, late: Sequence[str], outcome: str) -> None:
+        """The call answered without these stands: noted so, by the call, under the pool's lock."""
+        with self._lock:
+            self.call.answered(late, outcome)
 
     def forget(self) -> None:
         """Forget the previous call, so that the query log describes this one only."""
         with self._lock:
-            self.current = None
-            self.outcomes = {}
+            self.call = Call()
 
     def connect_timeout(self, target: Target) -> int:
         """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
-        raw = target.env(self._env)["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"]
-        return int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_SOCKET_TIMEOUT_S
+        seconds = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_SOCKET_TIMEOUT_S")
+        return seconds if seconds is not None and seconds > 0 else DEFAULT_SOCKET_TIMEOUT_S
 
     def statement_timeout(self, target: Target) -> int:
         """Seconds a statement on the target may run before PostgreSQL stops it, rounded up."""
-        raw = target.env(self._env).get("PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS", "")
-        milliseconds = int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
+        found = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS")
+        milliseconds = found if found is not None and found > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
         return -(-milliseconds // 1000)
 
 
@@ -673,9 +684,39 @@ def stand_ranges(stands: Sequence[str]) -> list[str]:
     return [*parts, *others]
 
 
+def _file_targets(path: Path, text: str, patterns: Sequence[str], seen: set[str], warnings: list[str]) -> list[Target]:
+    """The targets of one registry file: those the patterns choose and no earlier file brought, in the file's order.
+
+    What is wrong with the file goes to warnings as it is met: a password in clear text (ADR 0012), a line
+    that is neither a section nor a setting, and a section that does not make a stand connection. A copy
+    the export wrote is not a stand: the stand itself is in another file, or was removed from it. seen
+    holds the names the files before brought, and takes the names taken here.
+    """
+    if _PASSWORD_LINE.search(text):
+        # A password written in the registry is clear text (ADR 0012); other users reading it is worse.
+        if _readable_by_others(path):
+            warnings.append(t("stands.readable_by_others", path=path))
+        else:
+            warnings.append(t("stands.password_in_registry", path=path, command=passwords.PASSWORD_COMMAND))
+    sections, problems = parse_service_file(text)
+    warnings.extend(t("stands.bad_line", path=path, problem=problem) for problem in problems)
+    copies = exported_sections(text)
+    found: list[Target] = []
+    for name, options in sections.items():
+        if name in copies:
+            continue
+        target = _target(name, options, str(path), warnings)
+        if target is None or target.name in seen:
+            continue
+        if any(fnmatch.fnmatchcase(target.stand, pattern) for pattern in patterns):
+            seen.add(target.name)
+            found.append(target)
+    return found
+
+
 def _target(name: str, options: dict[str, str], source: str, warnings: list[str]) -> Target | None:
     parts = name.split(".")
-    if len(parts) != 3 or not all(_NAME.fullmatch(part) for part in parts):
+    if len(parts) != 3 or not all(SECTION_PART.fullmatch(part) for part in parts):
         return None  # an ordinary psql service, not one of ours
     if not options.get("host"):
         warnings.append(t("stands.no_host", name=name, path=source))
@@ -685,7 +726,7 @@ def _target(name: str, options: dict[str, str], source: str, warnings: list[str]
             continue
         # port may list one port per host, as libpq takes it: host=h1,h2 with port=6544,6545
         numbers = options[option].split(",") if option == "port" else [options[option]]
-        if not all(number.strip().isdigit() for number in numbers):
+        if not all(number.strip().isdecimal() for number in numbers):
             warnings.append(t("stands.bad_number", name=name, path=source, option=option, value=options[option]))
             return None
     try:

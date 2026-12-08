@@ -25,11 +25,14 @@ from pg_explorer_mcp.tools import RELATION_KINDS, Tool, ToolError, build_tools
 from tests.helpers import ROOT, rpc
 
 PLURAL_SUFFIX = re.compile(r"\.(one|few|many|other)$")
+# The modules and the installer; not texts/, where the catalogs are: a key must be asked for by name somewhere.
 SOURCES = [*sorted((ROOT / "src" / "pg_explorer_mcp").glob("*.py")), ROOT / "install.py"]
 # t("key") and plural("key", n): the texts the code asks for by name.
-REQUESTED = re.compile(r"""\b(t|plural)\(\s*"([\w.]+)"\s*[,)]""")
+REQUESTED = re.compile(r"""\b(t|plural)\(\s*["']([\w.]+)["']\s*[,)]""")
+# argument("table") asks for argument.table: the key is built from the name of the argument.
+ARGUMENT = re.compile(r"""\bargument\(\s*["'](\w+)["']""")
 # Any string literal shaped like a key, including keys kept in tables and conditionals.
-KEY_LITERAL = re.compile(r'"([a-z_]+(?:\.[a-z_]+)+)"')
+KEY_LITERAL = re.compile(r'["\']([a-z_]+(?:\.[a-z_]+)+)["\']')
 
 
 def base(key: str) -> str:
@@ -44,8 +47,15 @@ def source(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def arguments_asked(text: str) -> list[str]:
+    """The keys argument() builds in this source: one per call, argument.<name>."""
+    return [f"argument.{name}" for name in ARGUMENT.findall(text)]
+
+
 def keys_named_by_data() -> set[str]:
     keys = {f"kind.{kind}" for kind in RELATION_KINDS}
+    # passwords.py builds the key from the store: f"passwords.{kind}_timeout" and f"passwords.{kind}_unstarted".
+    keys |= {f"passwords.{kind}_{ending}" for kind in ("keychain", "keyring") for ending in ("timeout", "unstarted")}
     keys |= {f"sql.word.{word}" for word in FORBIDDEN_WORDS}
     keys |= {f"sql.reason.{reason}" for reason in FORBIDDEN_FUNCTIONS.values()}
     keys |= {f"sql.reason.{reason}" for _, reason in (*FORBIDDEN_PREFIXES, *FORBIDDEN_FRAGMENTS)}
@@ -75,11 +85,15 @@ class TestCatalog:
 
     def test_every_text_the_code_asks_for_exists(self) -> None:
         for path in SOURCES:
-            for function, key in REQUESTED.findall(source(path)):
+            text = source(path)
+            for function, key in REQUESTED.findall(text):
                 for language, catalog in i18n.CATALOG.items():
                     forms = [f"{key}.{form}" for form in i18n.PLURAL_FORMS[language]] if function == "plural" else [key]
                     missing = [form for form in forms if form not in catalog]
                     assert not missing, f"{path.name}: {language} has no {missing}"
+            for key in arguments_asked(text):
+                missing = [language for language, catalog in i18n.CATALOG.items() if key not in catalog]
+                assert not missing, f"{path.name}: {missing} have no {key}"
 
     def test_every_text_named_by_data_exists(self) -> None:
         for catalog in i18n.CATALOG.values():
@@ -89,6 +103,7 @@ class TestCatalog:
         named = keys_named_by_data()
         for path in SOURCES:
             named.update(KEY_LITERAL.findall(source(path)))
+            named.update(arguments_asked(source(path)))
         assert {base(key) for key in i18n.EN} - named == set()
 
 
@@ -150,6 +165,18 @@ class TestChoosingTheLanguage:
             i18n.use("de")
         with pytest.raises(ValueError, match="'de'"), i18n.speaking("de"):
             pass
+
+
+class TestATextInEitherLanguage:
+    def test_the_servers_language_comes_first_and_the_other_stands_in(self) -> None:
+        both = {"en": "Orders", "ru": "Заказы"}
+        assert i18n.localized(both) == "Orders"
+        with i18n.speaking("ru"):
+            assert i18n.localized(both) == "Заказы"
+            assert i18n.localized({"en": "Orders"}) == "Orders"  # nothing in Russian: the English one stands in
+        assert i18n.localized({"ru": "Заказы"}) == "Заказы"
+        assert i18n.localized({"en": "", "ru": "Заказы"}) == "Заказы"  # an empty text is no text
+        assert i18n.localized({}) == ""
 
 
 class TestNumbers:

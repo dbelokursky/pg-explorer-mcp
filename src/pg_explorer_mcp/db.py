@@ -20,11 +20,11 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pg8000.exceptions
 import pg8000.native
@@ -32,6 +32,7 @@ import pg8000.native
 from . import environment, passwords
 from .i18n import t
 
+T = TypeVar("T")
 # No route to the host: with the stands behind a VPN, the usual sign that the VPN is down.
 _NO_ROUTE = frozenset(
     code for code in (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, getattr(errno, "EHOSTDOWN", None)) if code
@@ -89,6 +90,9 @@ class OverdueError(Exception):
 # For a thread that asks one stand of a call over several, when that call answers (time.monotonic());
 # None in the call's own thread. The call answers then without the stands still at work (ADR 0006).
 _deadline: ContextVar[float | None] = ContextVar("pg_mcp_deadline", default=None)
+# Whether this context is such a thread's (answer_by). time_budget() sets the same deadline for the call's own
+# thread, so the deadline alone does not tell the two apart: the pool goes by this (Pool.database).
+_worker: ContextVar[bool] = ContextVar("pg_mcp_worker", default=False)
 # Only explicitly budgeted diagnostics shorten running statements. Multi-stand response deadlines
 # retain their existing behavior: the worker may finish its current statement after the response.
 _query_deadline: ContextVar[float | None] = ContextVar("pg_mcp_query_deadline", default=None)
@@ -102,11 +106,21 @@ def answer_by(deadline: float) -> None:
     later count for no call.
     """
     _deadline.set(deadline)
+    _worker.set(True)
 
 
 def deadline() -> float | None:
     """When the call this context works for answers; None in the call's own thread."""
     return _deadline.get()
+
+
+def worker() -> bool:
+    """Whether this context is a thread asking one stand of a call over several (answer_by).
+
+    Not the call's own thread working within a time budget (time_budget), which sets the same deadline:
+    that thread is the call still, and the pool treats it so.
+    """
+    return _worker.get()
 
 
 @contextlib.contextmanager
@@ -287,24 +301,13 @@ class Database:
             return t("db.not_configured", error=self._config_error)
         return self.settings.describe()
 
+    def log_context(self) -> dict[str, str]:
+        """One database has no stand to name: the query log says nothing more of it (the pool of many stands does)."""
+        return {}
+
     def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
         """Run exactly one statement in a transaction of its own; :name placeholders take values from params."""
-        with self._turn():
-            for attempt in (1, 2):
-                conn = self._connection()
-                try:
-                    conn.execute_simple(transaction_start(self.settings))
-                    try:
-                        return _run_one_statement(conn, sql, params)
-                    finally:
-                        conn.execute_simple("ROLLBACK")
-                except pg8000.exceptions.DatabaseError as exc:
-                    raise _query_failed(exc) from exc
-                except (pg8000.exceptions.InterfaceError, OSError) as exc:
-                    self.close()
-                    if attempt == 2:
-                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
-        raise AssertionError("unreachable")
+        return self._transact(lambda conn: _run_one_statement(conn, sql, params))
 
     def read_only(self, sql: str, max_rows: int, *, cursor: bool) -> tuple[list[str], list[Sequence[Any]], bool]:
         """Run one statement inside a READ ONLY transaction that is always rolled back.
@@ -322,32 +325,20 @@ class Database:
         return self._read(sql, max_rows, cursor=True)
 
     def _read(self, sql: str, max_rows: int, *, cursor: bool) -> Rows:
-        with self._turn():
-            for attempt in (1, 2):
-                conn = self._connection()
-                try:
-                    conn.execute_simple(transaction_start(self.settings))
-                    try:
-                        if cursor:
-                            columns, rows, more, heavy = _fetch(conn, sql, max_rows)
-                        else:
-                            context = conn.execute_unnamed(sql)
-                            columns = [str(column["name"]) for column in context.columns or []]
-                            rows, more, heavy = list(context.rows or []), False, False
-                    finally:
-                        conn.execute_simple("ROLLBACK")
-                except pg8000.exceptions.DatabaseError as exc:
-                    raise _query_failed(exc) from exc
-                except (pg8000.exceptions.InterfaceError, OSError) as exc:
-                    self.close()
-                    if attempt == 2:
-                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
-                    continue
-                returned = rows[:max_rows]
-                if not overdue():  # rows that arrive after the call has answered count for no call
-                    self._counters.count(len(returned))
-                return Rows(columns, returned, more or len(rows) > max_rows, heavy)
-        raise AssertionError("unreachable")
+        """One statement's rows, cut to max_rows and counted for the query log; _transact does the rest."""
+
+        def body(conn: pg8000.native.Connection) -> tuple[list[str], list[Sequence[Any]], bool, bool]:
+            if cursor:
+                return _fetch(conn, sql, max_rows)
+            context = conn.execute_unnamed(sql)
+            columns = [str(column["name"]) for column in context.columns or []]
+            return columns, list(context.rows or []), False, False
+
+        columns, rows, more, heavy = self._transact(body)
+        returned = rows[:max_rows]
+        if not overdue():  # rows that arrive after the call has answered count for no call
+            self._counters.count(len(returned))
+        return Rows(columns, returned, more or len(rows) > max_rows, heavy)
 
     def server_info(self) -> dict[str, str]:
         """Database, role, version, read-only flag and statement timeout, as status shows them."""
@@ -367,6 +358,33 @@ class Database:
 
     def _lost(self, exc: Exception) -> str:
         return t("db.lost", target=self.describe_target(), error=exc)
+
+    def _transact(self, body: Callable[[pg8000.native.Connection], T]) -> T:
+        """What body returns, read on the session inside a transaction of its own that is always rolled back.
+
+        One skeleton for query and _read: the session for one transaction (_turn), BEGIN with the limits
+        of the call and ROLLBACK whatever happened in between, and what a failure means. A statement the
+        server rejects is QueryFailedError. A connection that drops is closed and the statement runs once
+        more on a new session, as a pooler may have taken the old one between two calls; a second drop
+        is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
+        the attempts: its failures are already DatabaseUnavailableError, with every host that was tried.
+        """
+        with self._turn():
+            for attempt in (1, 2):
+                conn = self._connection()
+                try:
+                    conn.execute_simple(transaction_start(self.settings))
+                    try:
+                        return body(conn)
+                    finally:
+                        conn.execute_simple("ROLLBACK")
+                except pg8000.exceptions.DatabaseError as exc:
+                    raise _query_failed(exc) from exc
+                except (pg8000.exceptions.InterfaceError, OSError) as exc:
+                    self.close()
+                    if attempt == 2:
+                        raise DatabaseUnavailableError(self._lost(exc), host_down=True) from exc
+        raise AssertionError("unreachable")
 
     @contextlib.contextmanager
     def _turn(self) -> Iterator[None]:
@@ -480,7 +498,10 @@ def _weight(value: Any) -> int:
 def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
     """A connection to one host, or DatabaseUnavailableError with what went wrong there."""
     socket_dir = endpoint.host if endpoint.host.startswith("/") else None
-    attempts = _ssl_attempts(settings)
+    try:
+        attempts = _ssl_attempts(settings)
+    except OSError as exc:  # PGSSLROOTCERT names no file, or no certificate: nothing reached the host yet
+        raise DatabaseUnavailableError(t("db.tls", where=endpoint.address, detail=exc), host_down=True) from exc
     for number, ssl_context in enumerate(attempts, start=1):
         try:
             conn = pg8000.native.Connection(
@@ -495,20 +516,31 @@ def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
                 application_name="pg-explorer-mcp",
             )
             break
-        except (pg8000.exceptions.Error, OSError) as exc:
-            # pg8000 wraps most socket errors, but not those of its TLS request.
-            down = _host_down(exc)
-            if down or number == len(attempts):  # a host that did not answer will not answer TLS either
-                raise DatabaseUnavailableError(
-                    _explain_connect_failure(exc, settings, endpoint), host_down=down
-                ) from exc
-        except AttributeError as exc:
-            # pg8000 1.31 reports a missing password for cleartext and MD5 logins,
-            # but SCRAM fails on None.decode() instead.
-            if endpoint.password is not None:
+        except (pg8000.exceptions.Error, OSError, AttributeError) as exc:
+            failure = connect_failure(exc, settings, endpoint)
+            if failure is None:
                 raise
-            raise DatabaseUnavailableError(_password_hint(settings, t("db.password_unset"))) from exc
+            if failure.host_down or number == len(attempts):  # a host that did not answer will not answer TLS either
+                raise failure from exc
     return conn
+
+
+def connect_failure(exc: Exception, settings: Settings, endpoint: Endpoint) -> DatabaseUnavailableError | None:
+    """What went wrong in opening a connection to one host, in words, with whether the host is down.
+
+    One place for what the vendored driver does with failures (pg8000 1.31.5, ADR 0001): it wraps most
+    socket errors but not those of its TLS request, reports "network error" when the server closes the
+    connection before the login is through, passes the server's fields as a dict in args[0], and fails a
+    SCRAM login without a password on None.decode() — an AttributeError — instead of saying so, as it
+    does for cleartext and MD5. None when the AttributeError is the driver's own bug and no failure of
+    the connection: a password was set, and the caller lets it through.
+    """
+    if isinstance(exc, AttributeError):
+        if endpoint.password is not None:
+            return None
+        return DatabaseUnavailableError(_password_hint(settings, t("db.password_unset")))
+    # pg8000 wraps most socket errors, but not those of its TLS request.
+    return DatabaseUnavailableError(_explain_connect_failure(exc, settings, endpoint), host_down=_host_down(exc))
 
 
 def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.native.Connection:
@@ -525,10 +557,13 @@ def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.nati
         conn.run("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         conn.run(f"SET statement_timeout = {int(settings.statement_timeout_ms)}")
         if settings.search_path:
-            conn.run(f"SET search_path = {_quote_ident(settings.search_path)}, public")
-    except pg8000.exceptions.Error as exc:
-        conn.close()
-        raise DatabaseUnavailableError(t("db.session_setup", error=exc)) from exc
+            conn.run(f"SET search_path = {quote_ident(settings.search_path)}, public")
+    except (pg8000.exceptions.Error, OSError) as exc:
+        # The first read of an answer is outside pg8000's own try (core._read): a socket that times out or
+        # drops there raises its OSError itself. The session is gone either way, and closing it may fail too.
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise DatabaseUnavailableError(t("db.session_setup", error=exc), host_down=_host_down(exc)) from exc
     return conn
 
 
@@ -564,11 +599,12 @@ def transaction_start(settings: Settings | None) -> str:
     if settings is not None or due is not None:
         statements.append(f"SET LOCAL statement_timeout = {timeout}")
     if settings is not None and settings.search_path:
-        statements.append(f"SET LOCAL search_path = {_quote_ident(settings.search_path)}, public")
+        statements.append(f"SET LOCAL search_path = {quote_ident(settings.search_path)}, public")
     return "; ".join(statements)
 
 
-def _quote_ident(name: str) -> str:
+def quote_ident(name: str) -> str:
+    """An SQL name in double quotes, the quotes inside doubled: how every module of the server quotes an identifier."""
     return '"' + name.replace('"', '""') + '"'
 
 
@@ -589,6 +625,11 @@ def socket_timeout(settings: Settings) -> int:
 def _host_down(exc: Exception) -> bool:
     """Whether the host did not answer at all, so that no login on it can succeed right now."""
     cause = exc.__cause__ if exc.__cause__ is not None else exc
+    # A timeout is a silent host whatever pg8000 wrapped it in: from the second read on, the driver reports it
+    # as "network error" (InterfaceError) with the socket.timeout underneath, which _dropped would take for a host
+    # that answered (ADR 0006: one timeout per call, not one per login).
+    if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(exc.__cause__, (socket.timeout, TimeoutError)):
+        return True
     if isinstance(cause, ssl.SSLError) or _dropped(exc):
         return False  # the host accepted the connection: it answered
     return isinstance(cause, OSError)
@@ -612,8 +653,8 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     """Hosts paired with their ports the way libpq pairs PGHOST and PGPORT.
 
     Both are comma-separated lists; a single port goes with every host, otherwise there is one per
-    host. An empty host means localhost. ValueError explains a port that is not a number, or a count
-    of ports that matches no host.
+    host. An empty host means localhost. ValueError explains a port that is not a number or not a
+    port (1 to 65535), or a count of ports that matches no host.
     """
     names = [name.strip() or "localhost" for name in hosts.split(",")]
     numbers = [number.strip() for number in ports.split(",")]
@@ -622,9 +663,21 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
     if len(numbers) != len(names):
         raise ValueError(t("db.ports_mismatch", value=ports, ports=len(numbers), hosts=len(names)))
     try:
-        return [(name, int(number)) for name, number in zip(names, numbers)]
+        ports_of_hosts = [int(number) for number in numbers]
     except ValueError:
         raise ValueError(t("db.not_a_number", name="PGPORT", value=ports)) from None
+    if any(not 1 <= port <= 65535 for port in ports_of_hosts):  # later pg8000 fails on it, and the hint blames PGHOST
+        raise ValueError(t("db.port_range", name="PGPORT", value=ports))
+    return list(zip(names, ports_of_hosts))
+
+
+def join_hosts(pairs: Sequence[tuple[str, Any]]) -> tuple[str, str]:
+    """split_hosts the other way: the hosts as libpq takes them, one port when every host has the same, else each.
+
+    The import and the export both write a section so: one rule for the list, next to the rule that reads it.
+    """
+    numbers = [str(number) for _, number in pairs]
+    return ",".join(name for name, _ in pairs), numbers[0] if len(set(numbers)) == 1 else ",".join(numbers)
 
 
 def _ssl_attempts(settings: Settings) -> list[Any]:
@@ -699,10 +752,10 @@ def _password_hint(settings: Settings, detail: str) -> str:
 
 
 def _int_setting(env: Mapping[str, str], name: str, default: int) -> int:
-    raw = env.get(name)
-    if not raw:
+    """A whole-number setting; ValueError names a wrong value, which leaves the database not configured."""
+    if not env.get(name, "").strip():
         return default
-    try:
-        return int(raw)
-    except ValueError:
-        raise ValueError(t("db.not_a_number", name=name, value=raw)) from None
+    value = environment.whole(env, name)
+    if value is None:
+        raise ValueError(t("db.not_a_number", name=name, value=env[name]))
+    return value

@@ -19,7 +19,7 @@ from .budget import VALUE_LIMIT, shorten
 from .db import Database, DatabaseUnavailableError, QueryFailedError
 from .i18n import plural, t
 from .stands import Pool, Target
-from .tools import ToolError, column_definition
+from .tools import RELATION_KINDS, ToolError, column_definition
 
 # The schema comes first, so the rows tell a schema the database lacks (no rows at all) from an
 # empty one (a row without a relation) and a relation without columns (a row without a column).
@@ -272,7 +272,9 @@ def _relation_line(name: str, relation: Relation) -> str:
 
 
 def _kind(kind: str) -> str:
-    return t(f"kind.{kind}")
+    # A kind the catalog spells and the catalog of this server does not know is shown as it is spelled, not
+    # as an internal error: tools._describe_relation does the same.
+    return t(f"kind.{kind}") if kind in RELATION_KINDS else kind
 
 
 def _relation_differences(name: str, left: Relation, right: Relation, a: str, b: str) -> list[str]:
