@@ -315,13 +315,17 @@ def _fresh(pool: Pool, handler: Callable[[dict[str, Any]], Answer]) -> Callable[
     """The handler, run with the pool forgetting the previous call's login and with the arguments read.
 
     The query log names this call's login, then, not the previous call's; _read refuses a schema or a database
-    that is not a name, once for every tool.
+    that is not a name, once for every tool. Once the handler is over, the call's thread is off the connections it
+    took (Pool.done), as a stand's thread is when it ends.
     """
 
     def run(args: dict[str, Any]) -> Answer:
         pool.forget()
         pool.refresh()
-        return handler(_read(args))
+        try:
+            return handler(_read(args))
+        finally:
+            pool.done()  # off its connections: one put away that it alone kept can be closed now
 
     return run
 

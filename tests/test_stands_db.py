@@ -666,11 +666,11 @@ class TestChangedSections:
         try:
             ask = {"stand": "dev1", "schema": BILLING, "query": "SELECT current_user"}
             assert lines_of(tools["run_select"], **ask) == self.logged_in_as(BILLING)
-            old = changed._open[self.SECTION]
+            old = changed._open[self.SECTION].database
             closed = self.noted_when_closed(old, monkeypatch)
             self.edit(changed, stands_file, f"user={READER}\n")
             assert lines_of(tools["run_select"], **ask) == self.logged_in_as(READER)
-            assert changed._open[self.SECTION] is not old
+            assert changed._open[self.SECTION].database is not old
             assert closed == [1]  # no statement ran on the old connection: it was closed at once
         finally:
             changed.close()
@@ -704,7 +704,7 @@ class TestChangedSections:
             assert lines_of(tools["run_select"], stands="dev1", schema=BILLING, query=slow) == [
                 "dev1: no answer within the 0.5 seconds of the call; ask about them in another call."
             ]
-            old = changed._open[self.SECTION]
+            old = changed._open[self.SECTION].database
             closed = self.noted_when_closed(old, monkeypatch)
             self.edit(changed, stands_file, f"user={READER}\n")
             started = time.monotonic()
@@ -790,7 +790,7 @@ class TestMakingConnections:
         with pool._lock:
             old = pool._open.pop(name, None)
         if old is not None:
-            old.close()
+            old.database.close()
         make = Database
         together = threading.Barrier(2, timeout=10)  # both have made theirs before either goes on
         made: list[Database] = []
@@ -815,7 +815,7 @@ class TestMakingConnections:
         assert taken[0] is taken[1]
         assert taken[0] in made  # one of the two, not a third
         with pool._lock:
-            assert pool._open[name] is taken[0]
+            assert pool._open[name].database is taken[0]
 
 
 def test_only_the_recent_connections_stay_open(pool: Pool, tools: dict[str, Tool]) -> None:

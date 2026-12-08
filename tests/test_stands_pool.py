@@ -177,6 +177,100 @@ class TestPool:
         assert pool.open_count() == 1
 
 
+class TestSectionChangedWhileConnecting:
+    """The section changes while a stand's thread is still making its connection, outside the lock: the calling
+    thread, which meanwhile took a connection of the changed section, keeps it; and the calling thread is a user of
+    what it takes, as a stand's thread is, so nothing closes under it."""
+
+    @staticmethod
+    def noted_when_closed(database: Database, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        """Where every closing of the connection is put, the closing itself going on."""
+        closed: list[int] = []
+        close = database.close
+
+        def closing() -> None:
+            closed.append(1)
+            close()
+
+        monkeypatch.setattr(database, "close", closing)
+        return closed
+
+    def test_the_calling_threads_fresh_connection_is_not_closed_under_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stand's thread took the section as its call began and was still making its Database (the password store
+        was slow) when the section changed and the next call took a connection of the new one. Under its second lock
+        the thread put away «the connection of the section as it was», which was the calling thread's fresh one, and
+        closed it under it: the statement on it met a network error and ran once more on a new session."""
+        file = write(tmp_path / "stands.conf", sections(port="5432"))
+        pool = Pool(loaded(STANDS_ON, [file]), {})
+        first = pool.registry.targets[0]
+        making, made = threading.Event(), threading.Event()
+        build = Database
+        built: list[Database] = []
+
+        def slowly(env: dict[str, str], counters: db.Counters | None = None) -> Database:
+            database = build(env, counters=counters)
+            built.append(database)
+            if len(built) == 1:  # the stand's thread, whose password store takes a while to answer
+                making.set()
+                made.wait(5)
+            return database
+
+        monkeypatch.setattr("pg_explorer_mcp.stands.Database", slowly)
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                pool.database(first)
+            finally:
+                pool.done()
+
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(stand,))
+        thread.start()
+        assert making.wait(5)
+        try:
+            write(file, sections(port="65432"))  # the section changes meanwhile
+            assert pool.refresh()
+            mine = pool.database(first)  # the calling thread: a connection of the section as it is now
+            closed = self.noted_when_closed(mine, monkeypatch)
+        finally:
+            made.set()
+        thread.join(5)
+        assert closed == []  # not under the calling thread, which took it and is not over it
+        assert pool.database(first) is mine  # still the section's connection: the old section was not brought back
+        assert pool.settings is not None
+        assert pool.settings.port == 65432
+        assert pool.open_count() == 1
+
+    def test_the_calling_threads_connection_is_retired_not_closed_while_it_holds_it(
+        self, registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """trim() closed the calling thread's own connection beyond the limit: it was no user of what it took. Now it
+        is retired, as a stand's thread's is, and closes once the call is over (done)."""
+        pool = Pool(registry, {"PGPASSFILE": str(tmp_path / "absent")}, limit=1)
+        first, second = registry.targets[:2]
+        mine = pool.database(first)
+        closed = self.noted_when_closed(mine, monkeypatch)
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                pool.database(second)
+            finally:
+                pool.done()
+
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(stand,))
+        thread.start()
+        thread.join(5)
+        pool.trim()  # two connections, one allowed: the calling thread's is the oldest
+        assert closed == []  # retired: closed when the calling thread is over it, not under it
+        assert pool.open_count() == 2
+        pool.done()
+        assert closed == [1]
+        assert pool.open_count() == 1
+
+
 class SlowSession:
     """What db.py asks of a pg8000 connection whose every statement takes a while: a stand slower than its budget."""
 
