@@ -11,7 +11,7 @@ import pytest
 
 from pg_explorer_mcp import i18n
 from pg_explorer_mcp.db import Database
-from pg_explorer_mcp.glossary import Glossary, default_file
+from pg_explorer_mcp.glossary import Glossary
 from pg_explorer_mcp.tools import build_tools
 from tests.helpers import ROOT, by_name, write
 
@@ -79,7 +79,7 @@ class TestReading:
     def test_the_default_file_lives_beside_the_stands_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HOME", "/home/anna")
         folder = "pg-explorer-mcp" if sys.platform == "win32" else ".pg-explorer-mcp"
-        assert default_file({}).parts[-2:] == (folder, "glossary.conf")
+        assert Glossary.from_env({}).paths[0].parts[-2:] == (folder, "glossary.conf")
 
 
 class TestSearch:

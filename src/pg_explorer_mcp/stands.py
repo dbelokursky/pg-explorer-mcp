@@ -39,7 +39,7 @@ from .db import (
     worker,
 )
 from .i18n import plural, t
-from .watched import WatchedFiles, folder_file, user_home
+from .watched import WatchedFiles, folder_file, parse_service_file, user_home
 
 DEFAULT_MAX_CONNECTIONS = 8
 DEFAULT_SOCKET_TIMEOUT_S = 10  # a dropped VPN should not hold the agent for long
@@ -367,25 +367,6 @@ def _readable_by_others(path: Path) -> bool:
         return bool(path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO))
     except OSError:
         return False
-
-
-def parse_service_file(text: str) -> tuple[dict[str, dict[str, str]], list[str]]:
-    """Sections of a pg_service.conf file and the lines that could not be read."""
-    sections: dict[str, dict[str, str]] = {}
-    problems: list[str] = []
-    current: dict[str, str] | None = None
-    for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = sections.setdefault(line[1:-1].strip(), {})
-        elif "=" in line and current is not None:
-            key, _, value = line.partition("=")
-            current[key.strip().lower()] = value.strip()
-        else:
-            problems.append(t("stands.line", number=number))
-    return sections, problems
 
 
 def exported_sections(text: str) -> set[str]:

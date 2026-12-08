@@ -28,7 +28,6 @@ from pg_explorer_mcp.stands import (
     exported_sections,
     listed,
     load_registry,
-    parse_service_file,
     registry_files,
     stands_enabled,
     summarize,
@@ -39,13 +38,6 @@ from tests.helpers import NAMES, ROOT, STANDS_ON, by_name, loaded, sections, wri
 
 
 class TestServiceFile:
-    def test_sections_keys_and_values(self) -> None:
-        text = "# psql services\n[dev1.orders.billing]\n Host = db \nOPTIONS=-c search_path=x\n\n[reports]\nport=1\n"
-        assert parse_service_file(text) == (
-            {"dev1.orders.billing": {"host": "db", "options": "-c search_path=x"}, "reports": {"port": "1"}},
-            [],
-        )
-
     def test_the_sections_an_export_wrote_are_known_by_the_line_above_them(self) -> None:
         text = (
             "# pg-explorer-mcp export\n[dev1.orders.billing]\nhost=db\n\n# mine\n[dev2.orders.billing]\nhost=db\n"
@@ -56,11 +48,6 @@ class TestServiceFile:
     def test_the_sections_pg_mcp_0_7_exported_are_known_too(self) -> None:
         text = "# pg-mcp export\n[dev1.orders.billing]\nhost=db\n\n# mine\n[dev2.orders.billing]\nhost=db\n"
         assert exported_sections(text) == {"dev1.orders.billing"}
-
-    def test_lines_it_cannot_read_are_reported_by_number(self) -> None:
-        found, problems = parse_service_file("host=orphan\n[dev1.orders.billing]\nhost=db\njust words\n")
-        assert found == {"dev1.orders.billing": {"host": "db"}}
-        assert problems == ["line 1 is neither [section] nor key=value", "line 4 is neither [section] nor key=value"]
 
 
 @pytest.mark.parametrize(

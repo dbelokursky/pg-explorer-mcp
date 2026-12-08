@@ -69,6 +69,18 @@ def current() -> str:
     return _language.get()
 
 
+def localized(texts: Mapping[str, str]) -> str:
+    """The text in the language the server speaks, or in the other one when it is missing; "" when there is none.
+
+    A glossary entry and a saved query hold a text per language; which one the model reads is decided here.
+    """
+    spoken = current()
+    for language in (spoken, *(language for language in LANGUAGES if language != spoken)):
+        if texts.get(language):
+            return texts[language]
+    return ""
+
+
 def t(key: str, **params: object) -> str:
     """The text for key in the current language, with its {placeholders} filled in."""
     return CATALOG[_language.get()][key].format(**params)

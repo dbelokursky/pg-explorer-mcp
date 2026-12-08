@@ -167,6 +167,18 @@ class TestChoosingTheLanguage:
             pass
 
 
+class TestATextInEitherLanguage:
+    def test_the_servers_language_comes_first_and_the_other_stands_in(self) -> None:
+        both = {"en": "Orders", "ru": "Заказы"}
+        assert i18n.localized(both) == "Orders"
+        with i18n.speaking("ru"):
+            assert i18n.localized(both) == "Заказы"
+            assert i18n.localized({"en": "Orders"}) == "Orders"  # nothing in Russian: the English one stands in
+        assert i18n.localized({"ru": "Заказы"}) == "Заказы"
+        assert i18n.localized({"en": "", "ru": "Заказы"}) == "Заказы"  # an empty text is no text
+        assert i18n.localized({}) == ""
+
+
 class TestNumbers:
     @pytest.mark.parametrize(
         ("count", "en", "ru"),
