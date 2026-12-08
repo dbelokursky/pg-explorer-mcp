@@ -432,6 +432,24 @@ class Call:
         return {"stand": self.login.stand, "schema": self.login.schema}
 
 
+@dataclass
+class Entry:
+    """One connection of the pool and the threads that took it, until they are over it.
+
+    Whether anyone still runs on the connection is the entry's one answer: a thread that ended
+    without saying so (Pool.done) is over it too. A connection the pool puts away is closed at once
+    when nobody runs on it, and otherwise when the last of them is over.
+    """
+
+    database: Database
+    users: set[threading.Thread] = field(default_factory=set)  # the threads that took the connection
+
+    def in_use(self) -> bool:
+        """Whether a thread still runs on the connection; the ones that ended are let go here."""
+        self.users = {user for user in self.users if user.is_alive()}
+        return bool(self.users)
+
+
 class Pool:
     """Opens the registry's connections on demand and keeps only the most recently used ones.
 
@@ -451,9 +469,9 @@ class Pool:
         self.registry = registry
         self._env = env
         self._limit = max(1, limit)
-        self._open: OrderedDict[str, Database] = OrderedDict()
-        self._users: dict[str, set[threading.Thread]] = {}  # name -> the stands' threads that took the connection
-        self._held: list[tuple[Database, set[threading.Thread]]] = []  # put away, a thread of a call still on them
+        self._open: OrderedDict[str, Entry] = OrderedDict()  # name -> its connection, the least recently used first
+        # Put away (its section changed, or the pool is over its limit) while a thread still runs on it.
+        self._held: list[Entry] = []
         self._lock = threading.RLock()
         self._counters = Counters()
         self.call = Call()  # the call in progress: what the query log names and what each stand answered
@@ -479,62 +497,67 @@ class Pool:
         with self._lock:
             target = self._named.get(target.name, target)
             env = target.env(self._env)
-            database = self._pooled(target.name, env)
+            entry = self._pooled(target.name, env)
+            database = entry.database if entry else None
         if database is None:
             database = Database(env, counters=self._counters)
         with self._lock:
-            database = self._pooled(target.name, env) or database
-            self._open[target.name] = database
+            entry = self._pooled(target.name, env)
+            if entry is None:
+                entry = self._open[target.name] = Entry(database)
             if worker():  # a thread of a call over several stands, which keeps the connection until it ends
-                self._users.setdefault(target.name, set()).add(threading.current_thread())
+                entry.users.add(threading.current_thread())
             else:  # the call's own thread, with a time budget (db_health) or without one
                 self.call.login = target
                 self.trim()
-        return database
+        return entry.database
 
-    def _pooled(self, name: str, env: Mapping[str, str]) -> Database | None:
-        """Under the lock: the stand's connection, taken out of the pool, when it was made from these variables.
+    def _pooled(self, name: str, env: Mapping[str, str]) -> Entry | None:
+        """Under the lock: the section's connection, made the most recently used, when it was made from these variables.
 
         None when there is none, or when the section changed since it was made: that one is put away.
+        The entry stays in the pool between the two locks of database(): its users go with it.
         """
-        database = self._open.pop(name, None)
-        if database is None:
+        entry = self._open.get(name)
+        if entry is None:
             return None
-        if not database.configured_with(env):
-            self._put_away(name, database)
+        if not entry.database.configured_with(env):
+            del self._open[name]
+            self._retire(entry)
             return None
-        return database
+        self._open.move_to_end(name)
+        return entry
 
     def done(self) -> None:
         """The calling thread is over the connections it took: one put away that only it still served is closed now."""
         thread = threading.current_thread()
         with self._lock:
-            for users in self._users.values():
-                users.discard(thread)
-            for _database, users in self._held:
-                users.discard(thread)
+            for entry in self._entries():
+                entry.users.discard(thread)
             self._sweep()
 
-    def _put_away(self, name: str, database: Database) -> None:
-        """Put away the connection of a section that changed; under the lock.
+    def _entries(self) -> list[Entry]:
+        """Under the lock: every connection the pool still holds, the put away ones included."""
+        return [*self._open.values(), *self._held]
 
-        Closed at once when no thread runs on it; kept, with the threads that do, until they are over.
+    def _retire(self, entry: Entry) -> None:
+        """Put away a connection: no longer the pool's; under the lock.
+
+        Closed at once when no thread runs on it, and otherwise when the last of them is over.
         """
-        users = {user for user in self._users.pop(name, ()) if user.is_alive()}
-        if users:
-            self._held.append((database, users))
+        if entry.in_use():
+            self._held.append(entry)
         else:
-            database.close()
+            entry.database.close()
 
     def _sweep(self) -> None:
         """Close the connections put away whose threads are all over; under the lock."""
-        kept: list[tuple[Database, set[threading.Thread]]] = []
-        for database, users in self._held:
-            alive = {user for user in users if user.is_alive()}
-            if alive:
-                kept.append((database, alive))
+        kept: list[Entry] = []
+        for entry in self._held:
+            if entry.in_use():
+                kept.append(entry)
             else:
-                database.close()
+                entry.database.close()
         self._held = kept
 
     def trim(self) -> None:
@@ -549,11 +572,7 @@ class Pool:
         with self._lock:
             self._sweep()
             for name in list(self._open)[: -self._limit]:
-                users = {user for user in self._users.pop(name, ()) if user.is_alive()}
-                if users:
-                    self._users[name] = users
-                    continue
-                self._open.pop(name).close()
+                self._retire(self._open.pop(name))
 
     @property
     def limit(self) -> int:
@@ -567,13 +586,10 @@ class Pool:
     def close(self) -> None:
         """Close every open connection; the pool is done."""
         with self._lock:
-            for database in self._open.values():
-                database.close()
+            for entry in self._entries():
+                entry.database.close()
             self._open.clear()
-            for database, _users in self._held:
-                database.close()
             self._held.clear()
-            self._users.clear()
 
     def refresh(self) -> bool:
         """Re-read the registry when its files changed, so an import shows up without a restart.
@@ -606,8 +622,8 @@ class Pool:
     @property
     def settings(self) -> Settings | None:
         """The login in use: the query log names it."""
-        database = self._open.get(self.current.name) if self.current else None
-        return database.settings if database else None
+        entry = self._open.get(self.current.name) if self.current else None
+        return entry.database.settings if entry else None
 
     @property
     def current(self) -> Target | None:
