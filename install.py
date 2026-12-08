@@ -500,30 +500,16 @@ def _connections(args: argparse.Namespace) -> list[imports.Connection] | None:
         print(t("import.reading", source=folder))
         return imports.read_dbeaver(folder)
     if args.source == "datagrip":
-        return _datagrip_connections(_folder(args.project))
+        connections, lines = imports.read_jetbrains(shell_env(), Path.home(), _folder(args.project))
+        for line in lines:
+            print(line)
+        return connections
     if not args.file:
         print(t("import.need_file"))
         return None
     path = Path(args.file).expanduser()
     print(t("import.reading", source=path))
     return imports.read_pg_service(path)
-
-
-def _datagrip_connections(project: Path | None) -> list[imports.Connection] | None:
-    """The data sources of every JetBrains folder found; a folder that cannot be read is named and skipped."""
-    folders = imports.datagrip_folders(shell_env(), Path.home(), project)
-    if not folders:
-        print(t("import.no_datagrip"))
-        return None
-    connections: list[imports.Connection] = []
-    ssh_configs = imports.jetbrains_ssh_configs(shell_env(), Path.home())  # those the IDEs share between projects
-    for folder in folders:
-        print(t("import.reading", source=folder))
-        try:
-            connections.extend(imports.read_datagrip(folder, ssh_configs))
-        except imports.ImportRefusedError as exc:
-            print(exc)  # one broken project or IDE leaves the others to read
-    return connections
 
 
 def offer_import(language: str) -> None:
