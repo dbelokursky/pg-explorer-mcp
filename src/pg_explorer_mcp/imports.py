@@ -22,8 +22,9 @@ from .aes import decrypt_cbc
 from .clients import app_data
 from .db import join_hosts, split_hosts
 from .i18n import t
-from .stands import SECTION_PART, Target, export_uuid, exported_sections, parse_service_file
+from .stands import SECTION_PART, Target, export_uuid, exported_sections
 from .user_files import discard, stage, staged_write
+from .watched import parse_service_file
 
 # DBeaver encrypts credentials-config.json with this key unless the user turned on its secure storage.
 DBEAVER_KEY = bytes.fromhex("babb4a9f774ab853c96c2d653dfe544a")

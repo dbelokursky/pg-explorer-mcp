@@ -16,7 +16,8 @@ registry and the glossary:
 
 The tool appears only when the file holds a query, so a group that does not use it
 carries none of its tokens. An edited file is re-read when it changes on disk, like
-the stands registry; parameters are a later question (ADR 0011).
+the stands registry, by WatchedCatalog (watched.py); parameters are a later question
+(ADR 0011).
 """
 
 from __future__ import annotations
@@ -24,12 +25,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import ClassVar
 
-from .i18n import LANGUAGES, current, t
+from .i18n import LANGUAGES, localized, t
 from .sqlguard import ROW_SOURCES, SqlRejectedError, check_read_only
-from .stands import parse_service_file
-from .watched import WatchedFiles, folder_file
+from .watched import WatchedCatalog, WatchedFiles
 
 _NAME = re.compile(r"[A-Za-z0-9_$-]+")
 
@@ -44,60 +44,32 @@ class SavedQuery:
 
     def text(self) -> str:
         """The description in the language the server speaks, or in the other one when it is missing."""
-        for language in (current(), *(lang for lang in LANGUAGES if lang != current())):
-            if self.texts.get(language):
-                return self.texts[language]
-        return ""
+        return localized(self.texts)
 
 
 @dataclass
-class SavedQueries:
+class SavedQueries(WatchedCatalog[SavedQuery]):
     """The queries of the file, re-read when it changes on disk."""
+
+    VARIABLE: ClassVar[str] = "PG_EXPLORER_MCP_QUERIES_FILE"
+    FILE: ClassVar[str] = "queries.conf"  # in the folder of pg-explorer-mcp, beside the stands registry
+    UNREADABLE: ClassVar[str] = "queries.unreadable"
 
     queries: list[SavedQuery] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     watched: WatchedFiles = field(default_factory=lambda: WatchedFiles([]))
 
-    @property
-    def paths(self) -> list[Path]:
-        """Every file looked at, present or not."""
-        return self.watched.paths
+    def items(self) -> list[SavedQuery]:
+        """The queries the file holds."""
+        return self.queries
 
-    @classmethod
-    def from_env(cls, env: Mapping[str, str], files: list[Path] | None = None) -> SavedQueries:
-        """The queries the environment names; an unreadable file is a warning, never a failure."""
-        paths = (
-            [Path(env["PG_EXPLORER_MCP_QUERIES_FILE"]).expanduser()]
-            if env.get("PG_EXPLORER_MCP_QUERIES_FILE")
-            else files
-            if files is not None
-            else [default_file(env)]
-        )
-        return cls._read(paths)
-
-    @classmethod
-    def _read(cls, paths: list[Path]) -> SavedQueries:
-        saved = cls(watched=WatchedFiles(paths))
-        for _path, text in saved.watched.texts(saved.warnings, "queries.unreadable"):
-            sections, problems = parse_service_file(text)
-            saved.warnings.extend(problems)
-            for name, options in sections.items():
-                try:
-                    query = _query(name, options)
-                except _RefusedError as refused:
-                    saved.warnings.append(str(refused))
-                    continue
-                if query is not None:
-                    saved.queries.append(query)
-        return saved
-
-    def refresh(self) -> bool:
-        """Re-read the files when one changed on disk; True when the queries are new ones."""
-        if not self.watched.changed():
-            return False
-        fresh = SavedQueries._read(self.paths)
-        self.queries, self.warnings, self.watched = fresh.queries, fresh.warnings, fresh.watched
-        return True
+    def read_section(self, name: str, options: Mapping[str, str]) -> SavedQuery | None:
+        """The query a section describes; one the guard turns down is a warning, and not a query of ours."""
+        try:
+            return _query(name, options)
+        except _RefusedError as refused:
+            self.warnings.append(str(refused))
+            return None
 
     def names(self) -> list[str]:
         """The saved queries in the file's order."""
@@ -110,11 +82,6 @@ class SavedQueries:
             if query.name.lower() == wanted:
                 return query
         return None
-
-
-def default_file(env: Mapping[str, str]) -> Path:
-    """queries.conf in the folder of pg-explorer-mcp, beside the stands registry and the glossary."""
-    return folder_file(env, "queries.conf")
 
 
 def _query(name: str, options: Mapping[str, str]) -> SavedQuery | None:
