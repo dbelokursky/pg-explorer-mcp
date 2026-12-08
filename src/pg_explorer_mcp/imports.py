@@ -287,6 +287,30 @@ def read_datagrip(folder: Path, ssh_configs: Mapping[str, str] | None = None) ->
     return connections
 
 
+def read_jetbrains(
+    env: Mapping[str, str], home: Path, project: Path | None = None
+) -> tuple[list[Connection] | None, list[str]]:
+    """The data sources of every JetBrains folder found, and the lines to say as they are read.
+
+    None for the connections when no folder was found: the first line says so. A folder that cannot be
+    read is named in the lines and left out: one broken project or IDE leaves the others to read. The
+    SSH configurations the IDEs share between their projects are read once, for all the folders.
+    """
+    folders = datagrip_folders(env, home, project)
+    if not folders:
+        return None, [t("import.no_datagrip")]
+    connections: list[Connection] = []
+    lines: list[str] = []
+    ssh_configs = jetbrains_ssh_configs(env, home)
+    for folder in folders:
+        lines.append(t("import.reading", source=folder))
+        try:
+            connections.extend(read_datagrip(folder, ssh_configs))
+        except ImportRefusedError as exc:
+            lines.append(str(exc))
+    return connections, lines
+
+
 def datagrip_tunnel(ssh: ET.Element | None, ssh_configs: Mapping[str, str]) -> str | None:
     """The SSH server of a data source an IDE reaches through an SSH tunnel, "" when unnamed; None for a direct one.
 

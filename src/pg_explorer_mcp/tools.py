@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Union
 
-from . import __version__, diagram, health, passwords
+from . import __version__, diagram, health, i18n, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
 from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows, quote_ident
 from .glossary import Glossary
@@ -685,7 +685,7 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
     """The lines of a database that answered: which one it is, and the limits its answers obey.
 
     The first survives the cut of a small answer budget (budget.Keep): it is what the answer is asked for,
-    and install.py reads it to tell whether the server is ready.
+    and install.py reads it to tell whether the server is ready (ready, below).
     """
     return [
         Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"])),
@@ -697,6 +697,19 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
             budget=budget,
         ),
     ]
+
+
+def ready(status: str) -> bool:
+    """Whether the status text reports a connection, in whichever language the server speaks.
+
+    The lines connected_lines and the stands status start with are known here alone, so this is the one
+    reading of a status that tells a server started (install.py --check) from one that did not. An entry
+    for many stands connects to none until asked about one, and the stands may be out of reach (behind a
+    VPN, say): for it, finding stands in the registry is enough.
+    """
+    keys = ("status.connected", "status.stands")
+    markers = tuple(i18n.CATALOG[language][key].partition("{")[0] for language in i18n.LANGUAGES for key in keys)
+    return any(line.startswith(markers) for line in status.splitlines())
 
 
 def status_frame(

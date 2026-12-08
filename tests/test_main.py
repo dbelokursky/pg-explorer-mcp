@@ -5,13 +5,20 @@ from __future__ import annotations
 import io
 import json
 import logging
-from typing import BinaryIO, cast
+from pathlib import Path
+from typing import Any, BinaryIO, cast
 
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
-from pg_explorer_mcp.protocol import MAX_MESSAGE_BYTES, PARSE_ERROR
-from tests.helpers import ROOT, rpc
+from pg_explorer_mcp import i18n
+from pg_explorer_mcp.db import Database
+from pg_explorer_mcp.glossary import Glossary
+from pg_explorer_mcp.protocol import MAX_MESSAGE_BYTES, PARSE_ERROR, Server
+from pg_explorer_mcp.queries import SavedQueries
+from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS
+from pg_explorer_mcp.stands import Pool, Registry
+from tests.helpers import ROOT, STANDS_ON, loaded, rpc, sections, write
 
 
 def test_main_answers_every_request_until_input_ends(unreachable_env: dict[str, str]) -> None:
@@ -44,6 +51,76 @@ def test_a_line_nested_deeper_than_the_json_scanner_goes_kills_nothing_and_the_n
 
 def test_checkout_is_reported_as_the_install_dir() -> None:
     assert str(ROOT) == entry.INSTALL_DIR
+
+
+def composed(env: dict[str, str], registry: Registry | None) -> tuple[Database | Pool, Server]:
+    """The server composed as main() composes it, with nothing of its surroundings."""
+    return entry.compose(
+        env,
+        registry=registry,
+        profile="explore",
+        name="pg",
+        warnings=[],
+        glossary=Glossary.from_env(env),
+        saved=SavedQueries.from_env(env),
+    )
+
+
+def answer(server: Server, msg_id: int, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The result of one request handled in-process, without byte streams."""
+    reply = server.handle(rpc(msg_id, method, params))
+    assert reply is not None
+    assert "result" in reply
+    result: dict[str, Any] = reply["result"]
+    return result
+
+
+STAND_ONLY = set(STAND_ONLY_TOOLS)  # list_schemas and compare_schema: tools of a server with stands only
+
+
+def offered(server: Server) -> set[str]:
+    return {tool["name"] for tool in answer(server, 1, "tools/list")["tools"]}
+
+
+def test_compose_offers_the_stand_tools_over_a_pool_when_the_registry_has_stands(
+    tmp_path: Path, unreachable_env: dict[str, str]
+) -> None:
+    own = write(tmp_path / "stands.conf", sections(host="127.0.0.1", port=unreachable_env["PGPORT"]))
+    connections, server = composed(unreachable_env, loaded(STANDS_ON, [own]))
+    try:
+        assert isinstance(connections, Pool)
+        assert offered(server) >= STAND_ONLY
+        instructions = answer(server, 2, "initialize", {"protocolVersion": "2025-11-25"})["instructions"]
+        assert i18n.t("stands.instructions") in instructions  # the model learns how a call names its stand
+    finally:
+        connections.close()
+
+
+def test_compose_offers_the_single_database_tools_without_a_registry(unreachable_env: dict[str, str]) -> None:
+    connections, server = composed(unreachable_env, None)
+    try:
+        assert isinstance(connections, Database)
+        names = offered(server)
+        assert "status" in names
+        assert not STAND_ONLY & names
+        instructions = answer(server, 2, "initialize", {"protocolVersion": "2025-11-25"})["instructions"]
+        assert i18n.t("stands.instructions") not in instructions
+    finally:
+        connections.close()
+
+
+def test_compose_falls_back_to_one_database_when_the_registry_has_no_stands(
+    tmp_path: Path, unreachable_env: dict[str, str]
+) -> None:
+    """Stands asked for and none found: one Database and its tools, with the warning that says why."""
+    registry = loaded(STANDS_ON, [write(tmp_path / "stands.conf", "[psql-service]\nhost=db.example\n")])
+    assert not registry.targets
+    connections, server = composed(unreachable_env, registry)
+    try:
+        assert isinstance(connections, Database)
+        assert not STAND_ONLY & offered(server)
+    finally:
+        connections.close()
 
 
 def status_from_main(env: dict[str, str]) -> str:

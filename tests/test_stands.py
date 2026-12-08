@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pg_explorer_mcp import db, i18n, stand_tools
+from pg_explorer_mcp import db, i18n, stand_tools, stands
 from pg_explorer_mcp.db import (
     Database,
     Settings,
@@ -226,6 +226,39 @@ class TestLoadRegistry:
         registry = load_registry(env)
         assert registry is not None
         assert len(registry.targets) == len(NAMES)
+
+
+class TestFileTargets:
+    """One file → its targets, with its warnings: the seam Registry.reread walks the files through."""
+
+    def test_the_patterns_choose_the_targets_and_seen_takes_them(self, tmp_path: Path) -> None:
+        own = write(tmp_path / "stands.conf", "[DEV7.orders.billing]\nhost=db\n" + sections())
+        seen: set[str] = set()
+        warnings: list[str] = []
+        targets = stands._file_targets(own, own.read_text(encoding="utf-8"), ["dev2*", "dev7*"], seen, warnings)
+        assert [target.name for target in targets] == [
+            "dev7.orders.billing",
+            "dev2.orders.billing",
+            "dev2.orders.returns",
+        ]
+        assert seen == {"dev7.orders.billing", "dev2.orders.billing", "dev2.orders.returns"}
+        assert warnings == []
+
+    def test_what_an_earlier_file_brought_is_left_out_quietly(self, tmp_path: Path) -> None:
+        own = write(tmp_path / "stands.conf", sections())
+        targets = stands._file_targets(own, own.read_text(encoding="utf-8"), ["*"], {NAMES[0]}, [])
+        assert [target.name for target in targets] == list(NAMES[1:])
+
+    def test_its_warnings_come_in_the_order_they_are_met(self, tmp_path: Path) -> None:
+        own = write(tmp_path / "stands.conf", "password=secret\nnonsense\n[dev1.orders.nohost]\nport=5432\n")
+        warnings: list[str] = []
+        assert stands._file_targets(own, own.read_text(encoding="utf-8"), ["*"], set(), warnings) == []
+        assert warnings[1:] == [
+            f"{own}: line 1 is neither [section] nor key=value",  # password= before any section
+            f"{own}: line 2 is neither [section] nor key=value",
+            f"stand connection dev1.orders.nohost in {own} has no host, skipped",
+        ]
+        assert warnings[0].startswith(f"{own} holds a password")  # readable by others or not: chmod 600, or the store
 
 
 class TestTarget:

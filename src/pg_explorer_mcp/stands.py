@@ -179,6 +179,22 @@ class Registry:
         """Whether any of the files looked at has changed since the registry was read."""
         return self.watched.changed()
 
+    def reread(self) -> Registry:
+        """The registry as its files read now, over the same files and the same patterns: a new one.
+
+        Never raises: what is wrong with a file becomes a warning of the new registry, in the order
+        the files are read. Pool.refresh() takes the new one when it has stands, and keeps this one
+        otherwise. A registry made to be read starts with the files and the patterns alone.
+        """
+        fresh = Registry(watched=WatchedFiles(self.paths), patterns=list(self.patterns))
+        seen: set[str] = set()
+        for path, text in fresh.watched.texts(fresh.warnings, "stands.unreadable"):
+            fresh.files.append(str(path))
+            fresh.targets.extend(_file_targets(path, text, fresh.patterns, seen, fresh.warnings))
+        if not fresh.targets:
+            fresh.warnings.append(t("stands.none_found", files=", ".join(map(str, fresh.paths))))
+        return fresh
+
     def stands(self) -> list[str]:
         """The stands of the registry, in the order status lists them."""
         return sorted({target.stand for target in self.targets}, key=_natural)
@@ -330,39 +346,18 @@ def _own_registry(env: Mapping[str, str]) -> Path:
 def load_registry(
     env: Mapping[str, str], files: Sequence[Path] | None = None, patterns: Sequence[str] | None = None
 ) -> Registry | None:
-    """Read the stands; None when PG_EXPLORER_MCP_STANDS is off. Never raises: problems become warnings."""
-    patterns = stands_enabled(env) if patterns is None else list(patterns)
-    if patterns is None:
+    """Read the stands; None when PG_EXPLORER_MCP_STANDS is off. Never raises: problems become warnings.
+
+    The files are registry_files(env) unless a caller names them, and the patterns are what
+    PG_EXPLORER_MCP_STANDS asks for unless a caller names them: the export and install.py read every
+    stand whatever the switch says, and the tests read files of their own. The server's own registry
+    re-reads itself (Registry.reread) once it exists.
+    """
+    wanted = stands_enabled(env) if patterns is None else list(patterns)
+    if wanted is None:
         return None
     paths = list(registry_files(env) if files is None else files)
-    registry = Registry(watched=WatchedFiles(paths), patterns=list(patterns))
-    seen: set[str] = set()
-    for path, text in registry.watched.texts(registry.warnings, "stands.unreadable"):
-        registry.files.append(str(path))
-        if _PASSWORD_LINE.search(text):
-            # A password written in the registry is clear text (ADR 0012); other users reading it is worse.
-            if _readable_by_others(path):
-                registry.warnings.append(t("stands.readable_by_others", path=path))
-            else:
-                registry.warnings.append(
-                    t("stands.password_in_registry", path=path, command=passwords.PASSWORD_COMMAND)
-                )
-        sections, problems = parse_service_file(text)
-        registry.warnings.extend(t("stands.bad_line", path=path, problem=problem) for problem in problems)
-        copies = exported_sections(text)
-        for name, options in sections.items():
-            if name in copies:
-                continue  # the stand itself is in another file, or was removed from it
-            target = _target(name, options, str(path), registry.warnings)
-            if target is None or target.name in seen:
-                continue
-            if any(fnmatch.fnmatchcase(target.stand, pattern) for pattern in patterns):
-                seen.add(target.name)
-                registry.targets.append(target)
-    if not registry.targets:
-        where = ", ".join(str(path) for path in (registry_files(env) if files is None else files))
-        registry.warnings.append(t("stands.none_found", files=where))
-    return registry
+    return Registry(watched=WatchedFiles(paths), patterns=wanted).reread()
 
 
 def _readable_by_others(path: Path) -> bool:
@@ -606,16 +601,13 @@ class Pool:
         """
         if not self.registry.changed():
             return False
-        fresh = load_registry(self._env, self.registry.paths, self.registry.patterns)
-        if fresh is not None and fresh.targets:
+        fresh = self.registry.reread()
+        if fresh.targets:
             self.registry = fresh
             self._named = {target.name: target for target in fresh.targets}
             return True
         self.registry.watched = WatchedFiles(self.registry.paths)  # noted: no point re-reading until the next change
-        kept = [
-            *(fresh.warnings if fresh else []),
-            t("stands.reload_kept", files=", ".join(map(str, self.registry.paths))),
-        ]
+        kept = [*fresh.warnings, t("stands.reload_kept", files=", ".join(map(str, self.registry.paths)))]
         self.registry.warnings = kept
         return False
 
@@ -709,6 +701,36 @@ def stand_ranges(stands: Sequence[str]) -> list[str]:
             if number is not None:
                 start = previous = number
     return [*parts, *others]
+
+
+def _file_targets(path: Path, text: str, patterns: Sequence[str], seen: set[str], warnings: list[str]) -> list[Target]:
+    """The targets of one registry file: those the patterns choose and no earlier file brought, in the file's order.
+
+    What is wrong with the file goes to warnings as it is met: a password in clear text (ADR 0012), a line
+    that is neither a section nor a setting, and a section that does not make a stand connection. A copy
+    the export wrote is not a stand: the stand itself is in another file, or was removed from it. seen
+    holds the names the files before brought, and takes the names taken here.
+    """
+    if _PASSWORD_LINE.search(text):
+        # A password written in the registry is clear text (ADR 0012); other users reading it is worse.
+        if _readable_by_others(path):
+            warnings.append(t("stands.readable_by_others", path=path))
+        else:
+            warnings.append(t("stands.password_in_registry", path=path, command=passwords.PASSWORD_COMMAND))
+    sections, problems = parse_service_file(text)
+    warnings.extend(t("stands.bad_line", path=path, problem=problem) for problem in problems)
+    copies = exported_sections(text)
+    found: list[Target] = []
+    for name, options in sections.items():
+        if name in copies:
+            continue
+        target = _target(name, options, str(path), warnings)
+        if target is None or target.name in seen:
+            continue
+        if any(fnmatch.fnmatchcase(target.stand, pattern) for pattern in patterns):
+            seen.add(target.name)
+            found.append(target)
+    return found
 
 
 def _target(name: str, options: dict[str, str], source: str, warnings: list[str]) -> Target | None:
