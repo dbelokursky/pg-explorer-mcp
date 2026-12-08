@@ -44,7 +44,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from pg_explorer_mcp import clients, environment, exports, i18n, imports, passwords, user_files
+from pg_explorer_mcp import clients, environment, exports, i18n, imports, passwords, tools, user_files
 from pg_explorer_mcp.db import split_hosts
 from pg_explorer_mcp.i18n import t
 from pg_explorer_mcp.protocol import SUPPORTED_PROTOCOL_VERSIONS
@@ -54,6 +54,8 @@ from pg_explorer_mcp.user_files import place, stage
 MIN_PYTHON = (3, 9)
 ROOT = Path(__file__).resolve().parent
 RUN_PY = str(ROOT / "run.py")
+# The one reading of a status that says the server is up lives with the lines it reads (tools.ready).
+ready = tools.ready
 SERVER_NAME = "pg"  # further databases register as pg-<name>
 STANDS_NAME = "stands"  # the entry an import registers: pg-stands, with PG_EXPLORER_MCP_STANDS=*
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,29}")
@@ -177,17 +179,6 @@ def check(entry: dict[str, Any]) -> bool:
     print(t("install.protocol", version=initialize["result"]["protocolVersion"]))
     print(text)
     return ready(text)
-
-
-def ready(status: str) -> bool:
-    """Whether the status text reports a connection, in whichever language the server speaks.
-
-    An entry for many stands connects to none until asked about one, and the stands may be out of
-    reach (behind a VPN, say): for it, finding stands in the registry is enough.
-    """
-    keys = ("status.connected", "status.stands")
-    markers = tuple(i18n.CATALOG[language][key].partition("{")[0] for language in i18n.LANGUAGES for key in keys)
-    return any(line.startswith(markers) for line in status.splitlines())
 
 
 def _name(value: str) -> str:
