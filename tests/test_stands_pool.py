@@ -9,6 +9,7 @@ import json
 import socket
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from pg_explorer_mcp.stands import (
     Pool,
     Registry,
     StandError,
+    Target,
 )
 from pg_explorer_mcp.tools import ALL_SCHEMAS_SQL, PROFILES, Tool, ToolError, build_tools
 from tests.helpers import ROOT, STANDS_ON, by_name, loaded, rpc, sections, write
@@ -177,10 +179,23 @@ class TestPool:
         assert pool.open_count() == 1
 
 
+class Counted(Database):
+    """A connection that counts how many times it was closed: one the pool put away is seen closed, not assumed."""
+
+    def __init__(self, env: Mapping[str, str] | None = None, counters: db.Counters | None = None) -> None:
+        super().__init__(env, counters)
+        self.closes = 0
+
+    def close(self) -> None:
+        self.closes += 1
+        super().close()
+
+
 class TestSectionChangedWhileConnecting:
     """The section changes while a stand's thread is still making its connection, outside the lock: the calling
     thread, which meanwhile took a connection of the changed section, keeps it; and the calling thread is a user of
-    what it takes, as a stand's thread is, so nothing closes under it."""
+    what it takes, as a stand's thread is, so nothing closes under it. With nobody asking meanwhile, the connection
+    the thread made from the section as it was is not installed under the name: the section is taken again."""
 
     @staticmethod
     def noted_when_closed(database: Database, monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -268,6 +283,102 @@ class TestSectionChangedWhileConnecting:
         assert pool.open_count() == 2
         pool.done()
         assert closed == [1]
+        assert pool.open_count() == 1
+
+    def test_a_connection_made_from_the_section_as_it_was_is_not_installed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same, with nobody asking meanwhile. Under its second lock the pool found nothing to put away, and the
+        stand's thread installed its own connection, made from the section as it was, under the name, and took it: its
+        statement ran where the section used to point, and the next call found the stale connection under the name."""
+        file = write(tmp_path / "stands.conf", sections(port="5432"))
+        pool = Pool(loaded(STANDS_ON, [file]), {})
+        first = pool.registry.targets[0]
+        making, made = threading.Event(), threading.Event()
+        built: list[Counted] = []
+
+        def slowly(env: dict[str, str], counters: db.Counters | None = None) -> Database:
+            database = Counted(env, counters=counters)
+            built.append(database)
+            if len(built) == 1:  # the stand's thread, whose password store takes a while to answer
+                making.set()
+                made.wait(5)
+            return database
+
+        monkeypatch.setattr("pg_explorer_mcp.stands.Database", slowly)
+        taken: list[Database] = []
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                taken.append(pool.database(first))
+            finally:
+                pool.done()
+
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(stand,))
+        thread.start()
+        assert making.wait(5)
+        try:
+            # The section changes meanwhile, its login included, and nobody asks for a connection.
+            write(
+                file,
+                sections(port="65432").replace("[dev1.orders.billing]\n", "[dev1.orders.billing]\nuser=auditor\n", 1),
+            )
+            assert pool.refresh()
+        finally:
+            made.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        changed = next(target for target in pool.registry.targets if target.name == first.name)
+        assert taken[0].configured_with(changed.env({}))  # the thread's connection is the changed section's
+        # The one made from the section as it was is closed, not installed; the thread made another.
+        assert [database.closes for database in built] == [1, 0]
+        assert pool.database(first) is taken[0]  # the connection under the name is the thread's
+        assert pool.settings is not None
+        assert (pool.settings.user, pool.settings.port) == ("auditor", 65432)
+        assert pool.open_count() == 1
+
+    def test_a_pooled_connection_retired_under_the_second_lock_is_not_installed_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The pool already held the stand's connection when the stand's thread asked, and the section changed
+        between the thread's two locks: under the second the pool put that connection away (closed: nobody used it)
+        and installed the same closed connection, made from the section as it was, under the name again."""
+        file = write(tmp_path / "stands.conf", sections(port="5432"))
+        pool = Pool(loaded(STANDS_ON, [file]), {})
+        first = pool.registry.targets[0]
+        monkeypatch.setattr("pg_explorer_mcp.stands.Database", Counted)
+        stale = pool.database(first)  # the calling thread's, of the section as it was; it stays in the pool
+        assert isinstance(stale, Counted)
+        pool.done()
+        section, asked = pool._section, []
+        taken: list[Database] = []
+
+        def changing(target: Target) -> tuple[Target, dict[str, str]]:
+            asked.append(target.name)
+            if len(asked) == 2:  # the stand's thread under its second lock: the section changed since its first
+                write(file, sections(port="65432"))
+                assert pool.refresh()
+            return section(target)
+
+        monkeypatch.setattr(pool, "_section", changing)
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                taken.append(pool.database(first))
+            finally:
+                pool.done()
+
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(stand,))
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert stale.closes == 1  # put away once, under the second lock
+        changed = next(target for target in pool.registry.targets if target.name == first.name)
+        assert taken[0] is not stale  # the section was taken again
+        assert taken[0].configured_with(changed.env({}))
+        assert pool.database(first) is taken[0]
         assert pool.open_count() == 1
 
 

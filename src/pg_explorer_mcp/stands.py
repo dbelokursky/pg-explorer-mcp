@@ -456,7 +456,9 @@ class Pool:
     A call over several stands asks them from threads, one per stand, so the pool is shared: its
     bookkeeping runs under one lock, by these rules.
     - A connection is made from the section as the registry holds it when the pool takes it, whoever
-      asks — a thread whose call is over included: the registry as it was is never brought back.
+      asks — a thread whose call is over included: the registry as it was is never brought back. One
+      made from a section that changed meanwhile is never installed either: it is closed, and the
+      section is taken again.
     - Whoever takes a connection is its user (Entry): a stand's thread until it ends, the call's own
       thread until it takes another (it holds one at a time) or its call is over; both say so (done).
     - A connection is never closed under a live user. One whose section changed, or beyond the limit,
@@ -493,31 +495,38 @@ class Pool:
         A connection is made outside the lock: making one reads the password store, which may be slow
         to answer (a keyring waiting to be unlocked). It delays its own stand alone, then, and neither
         the stands asked with it nor the end of their call. Two threads may so each make the connection
-        of a stand: the pool keeps one, and both take it. The section is read again under the second
-        lock: a thread that held it as it was takes the connection of the section as the registry holds
-        it by then, as everyone does, and puts away nothing that was made from it.
+        of a stand: the pool keeps one, and both take it. The section is read again
+        under the second lock: a thread that held it as it was takes the connection of the section as the
+        registry holds it by then, as everyone does, and puts away nothing that was made from it. Nor is
+        a connection made from a section that changed meanwhile installed under the name: it is closed,
+        and the section is taken again, until the call this thread works for is over (OverdueError).
         """
-        if overdue():
-            raise OverdueError
         thread, stand_thread = threading.current_thread(), worker()
-        with self._lock:
+        while True:
+            if overdue():
+                raise OverdueError
             if not stand_thread:
                 self.done()  # the call's own thread holds one connection at a time: off the one it took before
-            held, env = self._section(target)
-            entry = self._pooled(target.name, env)
-            database = entry.database if entry else None
-        if database is None:
-            database = Database(env, counters=self._counters)
-        with self._lock:
-            held, env = self._section(target)
-            entry = self._pooled(target.name, env)
-            if entry is None:
-                entry = self._open[target.name] = Entry(database)
-            entry.users.add(thread)  # its user until it is over (done), whoever it is
-            if not stand_thread:  # the call's own thread, with a time budget (db_health) or without one
-                self.call.login = held
-                self.trim()
-        return entry.database
+            with self._lock:
+                held, env = self._section(target)
+                entry = self._pooled(target.name, env)
+            # Made here: the pool's once installed, closed otherwise.
+            made = None if entry else Database(env, counters=self._counters)
+            with self._lock:
+                held, env = self._section(target)
+                entry = self._pooled(target.name, env)
+                if entry is None and made is not None and made.configured_with(env):
+                    entry = self._open[target.name] = Entry(made)
+                    made = None
+                if entry is None:
+                    if made is not None:
+                        made.close()  # made from the section as it was: closed, never installed
+                    continue  # made (or taken) from the section as it was: the section is taken again
+                entry.users.add(thread)  # its user until it is over (done), whoever it is
+                if not stand_thread:  # the call's own thread, with a time budget (db_health) or without one
+                    self.call.login = held
+                    self.trim()
+                return entry.database
 
     def _section(self, target: Target) -> tuple[Target, dict[str, str]]:
         """Under the lock: the section as the registry holds it now, by the target's name, and its PG* variables."""
