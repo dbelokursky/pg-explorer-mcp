@@ -179,7 +179,8 @@ class TestPool:
 
 class TestSectionChangedWhileConnecting:
     """The section changes while a stand's thread is still making its connection, outside the lock: the calling
-    thread, which meanwhile took a connection of the changed section, keeps it."""
+    thread, which meanwhile took a connection of the changed section, keeps it; and the calling thread is a user of
+    what it takes, as a stand's thread is, so nothing closes under it."""
 
     @staticmethod
     def noted_when_closed(database: Database, monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -240,6 +241,33 @@ class TestSectionChangedWhileConnecting:
         assert pool.database(first) is mine  # still the section's connection: the old section was not brought back
         assert pool.settings is not None
         assert pool.settings.port == 65432
+        assert pool.open_count() == 1
+
+    def test_the_calling_threads_connection_is_retired_not_closed_while_it_holds_it(
+        self, registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """trim() closed the calling thread's own connection beyond the limit: it was no user of what it took. Now it
+        is retired, as a stand's thread's is, and closes once the call is over (done)."""
+        pool = Pool(registry, {"PGPASSFILE": str(tmp_path / "absent")}, limit=1)
+        first, second = registry.targets[:2]
+        mine = pool.database(first)
+        closed = self.noted_when_closed(mine, monkeypatch)
+
+        def stand() -> None:
+            db.answer_by(time.monotonic() + 60)
+            try:
+                pool.database(second)
+            finally:
+                pool.done()
+
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(stand,))
+        thread.start()
+        thread.join(5)
+        pool.trim()  # two connections, one allowed: the calling thread's is the oldest
+        assert closed == []  # retired: closed when the calling thread is over it, not under it
+        assert pool.open_count() == 2
+        pool.done()
+        assert closed == [1]
         assert pool.open_count() == 1
 
 

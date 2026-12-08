@@ -454,15 +454,18 @@ class Pool:
     """Opens the registry's connections on demand and keeps only the most recently used ones.
 
     A call over several stands asks them from threads, one per stand, so the pool is shared: its
-    bookkeeping runs under a lock, and a connection is never closed under a thread still using it.
-    A stand that has not answered in time keeps its thread after the call has answered. The thread
-    finishes its statement, and the next call that needs the session waits for it (Database), but
-    the thread takes no new connection and changes nothing the next call reports: the login, the
-    outcomes and the rows in the query log belong to the call (Call), not to the pool.
-
-    A connection is made from the section as the registry holds it then. The registry is read again
-    at every call: a section changed since gets another connection, and the old one is closed once
-    no thread runs a statement on it.
+    bookkeeping runs under one lock, by these rules.
+    - A connection is made from the section as the registry holds it when the pool takes it, whoever
+      asks — a thread whose call is over included: the registry as it was is never brought back.
+    - Whoever takes a connection is its user (Entry): a stand's thread until it ends, the call's own
+      thread until it takes another (it holds one at a time) or its call is over; both say so (done).
+    - A connection is never closed under a live user. One whose section changed, or beyond the limit,
+      is retired: closed at once when nobody uses it, and otherwise when the last user is over.
+    - A stand that has not answered in time keeps its thread after the call has answered. The thread
+      finishes its statement, and the next call that needs the session waits for it (Database), but it
+      takes no new connection and changes nothing the call reports: the login, the outcomes and the
+      rows in the query log belong to the call (Call), not to the pool; only the call's own thread
+      names the login and trims.
     """
 
     def __init__(self, registry: Registry, env: Mapping[str, str], limit: int = DEFAULT_MAX_CONNECTIONS) -> None:
@@ -496,7 +499,10 @@ class Pool:
         """
         if overdue():
             raise OverdueError
+        thread, stand_thread = threading.current_thread(), worker()
         with self._lock:
+            if not stand_thread:
+                self.done()  # the call's own thread holds one connection at a time: off the one it took before
             held, env = self._section(target)
             entry = self._pooled(target.name, env)
             database = entry.database if entry else None
@@ -507,9 +513,8 @@ class Pool:
             entry = self._pooled(target.name, env)
             if entry is None:
                 entry = self._open[target.name] = Entry(database)
-            if worker():  # a thread of a call over several stands, which keeps the connection until it ends
-                entry.users.add(threading.current_thread())
-            else:  # the call's own thread, with a time budget (db_health) or without one
+            entry.users.add(thread)  # its user until it is over (done), whoever it is
+            if not stand_thread:  # the call's own thread, with a time budget (db_health) or without one
                 self.call.login = held
                 self.trim()
         return entry.database
@@ -536,7 +541,12 @@ class Pool:
         return entry
 
     def done(self) -> None:
-        """The calling thread is over the connections it took: one put away that only it still served is closed now."""
+        """The thread is over the connections it took: one put away that only it still served is closed now.
+
+        The call's own thread says so when it takes another connection (it holds one at a time) and when
+        its call is over (stand_tools._fresh); a stand's thread when it ends, whatever it met (_ask_stands).
+        A thread that ends without saying so is let go by the entries it still uses (Entry.in_use).
+        """
         thread = threading.current_thread()
         with self._lock:
             for entry in self._entries():
@@ -568,10 +578,10 @@ class Pool:
         self._held = kept
 
     def trim(self) -> None:
-        """Close the oldest connections beyond the limit, except those a worker thread is still using.
+        """Retire the oldest connections beyond the limit; one a thread still uses is closed when it is over.
 
         During a call over many stands the pool holds a connection per stand; the end of the call
-        closes the surplus. A stand that has not answered when the call is over keeps its connection
+        retires the surplus. A stand that has not answered when the call is over keeps its connection
         until its thread ends, whoever has taken the connection since, so that nothing is closed
         under a running statement. The newest connections stay whatever the older ones do: the one
         database() is handing out is among them.
