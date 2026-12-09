@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -220,3 +221,10 @@ def run_psql_file(own_postgres: Container | None) -> Iterator[PsqlFile | None]:
 def settings_path(tmp_path: Path) -> Path:
     """Where a client would keep its settings, under a home of the test's own (tests/test_install*.py)."""
     return tmp_path / ".gigacode" / "settings.json"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home folder where desktop applications keep their settings as on macOS."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    return tmp_path
