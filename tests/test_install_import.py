@@ -203,6 +203,43 @@ def test_import_pg_service_previews_the_sections_of_the_file_and_print_shows_the
     assert not (tmp_path / ".cursor").exists()
 
 
+def test_import_pg_service_leaves_out_what_the_registry_reads_and_names_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The documented command on the file the registry reads itself. A section with a login per schema was copied
+    under another name next to the original, and the registry held the stand twice."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    stands = tmp_path / "stands.conf"
+    stands.write_text("[ift2.orders.billing]\nhost=ift2-db.example\n", encoding="utf-8")
+    service = tmp_path / ".pg_service.conf"
+    service.write_text(
+        "[dev7.orders.hr]\nhost=dev7-db.example\ndbname=demo\nuser=hr_reader\npassword=pw\n\n"
+        "[dev7-orders]\nhost=dev7-db.example\ndbname=orders\nuser=billing\npassword=pw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(stands))
+    # The registry's own service file, wherever the system keeps it (~/.pg_service.conf, on Windows
+    # %APPDATA%\postgresql): named here, as the Windows job needs it.
+    monkeypatch.setenv("PGSERVICEFILE", str(service))
+    monkeypatch.setattr(install, "offer_export", lambda **_kwargs: None)
+    argv = ["import", "pg-service", str(service), "--write", "--client", "qwen", "--lang", "en"]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "  [dev7.orders.billing]  dev7-db.example:5432" in out
+    reason = f"  pg_service.conf: dev7.orders.hr  in the registry already: it reads this section from {service}"
+    assert reason in out
+    assert "connections in the registry: 3" in out  # hr and billing of the service file, ift2 of stands.conf
+    text = stands.read_text(encoding="utf-8")
+    assert "[dev7.orders.billing]" in text
+    assert "[ift2.orders.billing]" in text
+    assert "hr_reader" not in text  # the section stays where the registry reads it, once
+    assert own_password_store.text.splitlines() == ["dev7-db.example:5432:orders:billing:pw"]
+
+
 def test_an_import_that_would_bring_nothing_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:

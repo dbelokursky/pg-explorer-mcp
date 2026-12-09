@@ -22,7 +22,7 @@ from .aes import decrypt_cbc
 from .clients import app_data
 from .db import join_hosts, split_hosts
 from .i18n import t
-from .stands import SECTION_PART, Target, export_uuid, exported_sections
+from .stands import SECTION_PART, Target, export_uuid, exported_sections, load_registry
 from .user_files import discard, stage, staged_write
 from .watched import parse_service_file
 
@@ -56,6 +56,7 @@ class Connection:
     password: str | None = field(repr=False)  # a repr ends up in a failing assert or a debugger
     options: Mapping[str, str] = field(default_factory=dict)  # sslmode and the like
     tunnel: str | None = None  # through an SSH tunnel: the SSH server, or "" when the source does not name it
+    left_out: str | None = None  # said in the preview as the connection is left out, before anything else is looked at
 
     @property
     def endpoints(self) -> list[tuple[str, str]]:
@@ -369,14 +370,22 @@ def jdbc_address(url: str) -> tuple[str, str, str, dict[str, str]]:
     return host, port, unquote_plus(match.group(2)), dict(parse_qsl(match.group(3)))
 
 
-def read_pg_service(path: Path) -> list[Connection]:
-    """Every section of a pg_service.conf file as a connection, but for the copies install.py export wrote."""
+def read_pg_service(path: Path, registered: Mapping[str, str] | None = None) -> list[Connection]:
+    """Every section of a pg_service.conf file as a connection, but for the copies install.py export wrote.
+
+    registered names the sections the registry reads already, each with the file it reads it from
+    (registered_sections). Such a section is left out too: the import names a connection after its login,
+    stand.database.user, so one with a login per schema would be copied under another name next to the
+    original, and the registry would hold the stand twice. That is what happens when the file is the
+    registry's own ~/.pg_service.conf, so the connection carries the reason for the preview.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ImportRefusedError(t("import.unreadable", path=path, error=exc)) from exc
     sections, _ = parse_service_file(text)
     copies = exported_sections(text)
+    known = {name.lower(): source for name, source in (registered or {}).items()}
     extras = ("sslmode", "sslrootcert", "connect_timeout")
     return [
         Connection(
@@ -389,10 +398,24 @@ def read_pg_service(path: Path) -> list[Connection]:
             user=options.get("user", ""),
             password=options.get("password") or None,
             options={key: options[key] for key in extras if options.get(key)},
+            left_out=t("import.in_registry", path=known[name.lower()]) if name.lower() in known else None,
         )
         for name, options in sections.items()
         if name not in copies
     ]
+
+
+def registered_sections(env: Mapping[str, str]) -> dict[str, str]:
+    """The sections the registry reads, by name, each with the file it comes from.
+
+    What an import must not bring in again. Every stand is read, whatever PG_EXPLORER_MCP_STANDS asks the
+    server for: that is the agent's setting. A copy an export wrote into a service file is no stand, and
+    the registry takes the first file when two name a section alike, so a later one is not read either.
+    """
+    registry = load_registry(env, patterns=["*"])
+    if registry is None:
+        return {}
+    return {target.name: target.source for target in registry.targets}
 
 
 # --- planning ------------------------------------------------------------------------------------
@@ -459,6 +482,8 @@ def plan(connections: Iterable[Connection], pattern: re.Pattern[str]) -> Plan:
 
 
 def _problem(connection: Connection, stand: str | None) -> str | None:
+    if connection.left_out is not None:
+        return connection.left_out
     if connection.tunnel is not None:  # its host is the database's as the SSH server sees it, often localhost
         return t("import.ssh_tunnel", server=connection.tunnel) if connection.tunnel else t("import.ssh_tunnel_unnamed")
     if not connection.host:

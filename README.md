@@ -615,7 +615,9 @@ takes its own name as the stand, `IFT-Caldera` becoming `ift-caldera`, and the p
 database is the connection's, from its URL first, and the section is named after its login: which
 schemas that login reads the import cannot know, so the server reads such a database as a whole through
 it, and a stand with a login per schema gets a section per login, as before. The preview lists
-what would be written and what is left out and why; passwords are never shown. `--write` rewrites
+what would be written and what is left out and why; passwords are never shown. A section the registry
+reads already is left out too, and the preview names the file it reads it from: every section of
+`~/.pg_service.conf` named `stand.database.schema`, which the server reads where it lies. `--write` rewrites
 `~/.pg-explorer-mcp/stands.conf` (adding to what is there, or replacing it with `--prune`) and puts the
 passwords into the [password store](#4-the-password-goes-into-the-password-store), a line per login; a
 dated copy of the registry is kept, and when anything fails, nothing is changed: the passwords are kept
