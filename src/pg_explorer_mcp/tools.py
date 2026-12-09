@@ -10,6 +10,7 @@ server offers at all.
 from __future__ import annotations
 
 import json
+import logging
 import platform
 import re
 from collections.abc import Mapping, Sequence
@@ -25,6 +26,8 @@ from .queries import SavedQueries
 from .querylog import ERROR, FAILED, OK, REFUSED, UNAVAILABLE, Mark, QueryLog
 from .sqlguard import ROW_SOURCES, SqlRejectedError, check_read_only
 from .stands import StandError
+
+log = logging.getLogger(__name__)
 
 LIST_TABLES_LIMIT = 200
 REFERENCED_BY_LIMIT = 50
@@ -497,8 +500,14 @@ class Tool:
         return answer.splitlines() if isinstance(answer, str) else answer
 
     def _log(self, mark: Mark | None, arguments: Any, outcome: str, message: str | None) -> None:
-        if self.query_log is not None and mark is not None:
+        """One line in the query log; a failure of the log's own never substitutes the tool's outcome (ADR 0005)."""
+        if self.query_log is None or mark is None:
+            return
+        try:
             self.query_log.write(mark, self.name, arguments, outcome, message)
+        except Exception as exc:  # a bug in the log: the call keeps the answer it earned, and status says so
+            log.exception("cannot write the query log for %s", self.name)
+            self.query_log.problem = f"{type(exc).__name__}: {exc}"
 
 
 def profile_from_env(env: Mapping[str, str]) -> tuple[str, str | None]:
