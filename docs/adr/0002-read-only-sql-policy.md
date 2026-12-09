@@ -112,3 +112,8 @@ Confirmed at review on 2026-10-22 without changes.
 6. **`U&"..."` identifiers** are rejected (added 2026-10-27): the model does not need this notation, and
    expanding escape sequences together with `UESCAPE` in a check without a parser is extra code where
    a refusal with a hint to write the name as it is will do.
+7. **A lone surrogate** in the statement is refused (added 2026-12-09): one half of a surrogate pair, as a client
+   that splits it sends it, is a character no encoding can carry to PostgreSQL. The driver failed on it with an
+   error that was no refusal and left the session out of step with the server, so the next statements read the
+   answers of the last. The check refuses it in words before anything is sent, wherever it hides: a literal, a
+   comment, a name.

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import release
@@ -200,3 +203,80 @@ def test_the_bump_command_prints_the_files_it_wrote(tmp_path: Path, capsys: pyte
     assert "written uv.lock" not in capsys.readouterr().out  # the tree of the tests has no lock
     assert release.main(["bump", "1.3.0"], fake_root(tmp_path / "two", "1.2.0"), lock=False) == 0
     assert "written CHANGELOG.md" in capsys.readouterr().out
+
+
+def test_a_file_that_declares_no_version_is_named(tmp_path: Path) -> None:
+    root = fake_root(tmp_path, "1.2.0")
+    (root / "pyproject.toml").write_text('[project]\nname = "pg-explorer-mcp"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"no version in .*pyproject\.toml"):
+        release.versions(root)
+
+
+def test_bump_needs_an_unreleased_section_to_become_the_release(tmp_path: Path) -> None:
+    root = fake_root(tmp_path, "1.2.0")
+    (root / "CHANGELOG.md").write_text("# Изменения\n\n## 1.2.0 — 2026-01-01\n\n- one\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"CHANGELOG\.md has no `## Не выпущено` section to become 1\.3\.0"):
+        release.bump("1.3.0", root, lock=False)
+
+
+def test_bump_runs_uv_lock_and_says_when_it_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """uv lock is what uv itself would write; when it fails the files are written already, and the message says so."""
+    root = fake_root(tmp_path, "1.2.0")
+    asked: list[tuple[list[str], Path]] = []
+    codes = iter((1, 0))  # uv lock fails the first time, succeeds the second
+
+    def run(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        asked.append((command, options["cwd"]))
+        return subprocess.CompletedProcess(command, next(codes), "", "uv: no network")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match="uv lock failed after the bump, the files are written: uv: no network"):
+        release.bump("1.3.0", root, date="2026-02-02", lock=True)
+    assert asked == [(["uv", "lock"], root)]
+    assert set(release.versions(root).values()) == {"1.3.0"}  # written before the lock ran
+    assert "CHANGELOG.md" in release.bump("1.4.0", root, date="2026-02-02", lock=True)
+    assert asked == [(["uv", "lock"], root)] * 2
+
+
+def test_bump_leaves_a_readme_that_does_not_name_the_version_alone(tmp_path: Path) -> None:
+    root = fake_root(tmp_path, "1.2.0")
+    (root / "README.md").write_text("pg-explorer-mcp, a read-only MCP server\n", encoding="utf-8")
+    assert release.bump("1.3.0", root, lock=False) == [
+        "pyproject.toml",
+        "__init__.py",
+        "gigacode-extension.json",
+        "qwen-extension.json",
+        "CHANGELOG.md",
+    ]
+    assert (root / "README.md").read_text(encoding="utf-8") == "pg-explorer-mcp, a read-only MCP server\n"
+
+
+def test_an_archive_named_for_a_version_without_the_extension_manifest_is_reported(tmp_path: Path) -> None:
+    archive = tmp_path / "pg-explorer-mcp-1.2.0.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("pg-explorer-mcp/run.py", "")
+    assert "install.py is missing from the archive" in release.check(archive)
+
+
+def test_the_bump_command_says_why_it_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert release.main(["bump", "2.0"], fake_root(tmp_path, "1.2.0"), lock=False) == 1
+    assert capsys.readouterr().err == "FAIL: the version must be X.Y.Z, not 2.0\n"
+
+
+def test_the_check_command_says_each_problem(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    archive = tmp_path / "loose.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("run.py", "")
+    assert release.main(["check", str(archive)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "FAIL: the archive must unpack into the folder pg-explorer-mcp/ alone, not run.py"
+    ]
+
+
+def test_streams_that_cannot_be_reconfigured_are_left_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A harness that replaced the streams with its own (no reconfigure) still gets the answers printed to them."""
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", out)
+    assert release.main(["version"]) == 0
+    assert out.getvalue() == f"{VERSION}\n"

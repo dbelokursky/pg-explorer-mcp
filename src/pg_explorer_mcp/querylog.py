@@ -8,17 +8,23 @@ never written.
 
 The file lives on the user's machine: it is a journal of what the agent did, not a
 tamper-proof audit, which belongs on the database server (ADR 0005). Writing it never
-breaks a tool call; status reports a file that cannot be written.
+breaks a tool call; status reports a file that cannot be written, and warns of one that
+other users can read.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import errno
 import getpass
 import json
 import logging
+import math
 import os
 import platform
+import stat
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -103,6 +109,24 @@ class QueryLog:
             return t("status.query_log_problem", path=self.path, problem=self.problem)
         return t("status.query_log", path=self.path)
 
+    def warnings(self) -> list[str]:
+        """What status warns of about the log: that other users can read its file, looked at as the file is now.
+
+        Only a new file is made readable by its owner alone (_FILE_MODE). One that existed before keeps its
+        permissions and receives the lines all the same — SQL literals may be personal data (ADR 0005) — and
+        status used to say nothing. The file is the user's: the server changes nothing on it, and the warning
+        names the chmod. A file that is not there (none is written yet, or logrotate moved it away) has nothing
+        to warn about; a link in its place is a problem already (describe). Windows has no mode bits, so there is
+        no warning there; neither is a mode the system will not tell.
+        """
+        if self._target is None or sys.platform == "win32":
+            return []
+        with contextlib.suppress(OSError):
+            mode = Path(self._target).lstat().st_mode
+            if stat.S_ISREG(mode) and stat.S_IMODE(mode) & 0o077:
+                return [t("querylog.readable_by_others", path=self.path)]
+        return []
+
     def start(self) -> Mark:
         """The moment before a tool runs, to count its statements and rows after."""
         db = self._db
@@ -131,19 +155,56 @@ class QueryLog:
         if db is not None and db.statements_run > mark.statements:
             entry["rows"] = db.rows_read - mark.rows
         entry["duration_ms"] = round((time.monotonic() - mark.started) * 1000, 1)
-        line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
         try:
+            # A lone surrogate in an argument (one half of a pair, sent by a client that splits it) is no text
+            # UTF-8 can carry: as its escape it stays in the line, which is still JSON.
+            line = (
+                json.dumps(_infinite_as_text(entry), ensure_ascii=False, default=str, allow_nan=False) + "\n"
+            ).encode("utf-8", "backslashreplace")
             descriptor = os.open(self._target, _OPEN_FLAGS, _FILE_MODE)
             try:
-                os.write(descriptor, line.encode("utf-8"))
+                _write_whole(descriptor, line, self._target)
             finally:
                 os.close(descriptor)
-        except OSError as exc:
+        except (OSError, TypeError, ValueError, RecursionError) as exc:
+            # The file, or what was to go into it: an argument nested past where json's encoder goes. The log
+            # is auxiliary; the call keeps its outcome, and status shows the reason.
             if self.problem != str(exc):
                 log.warning("cannot write the query log %s: %s", self._target, exc)
             self.problem = str(exc)
         else:
             self.problem = None
+
+
+def _infinite_as_text(value: Any) -> Any:
+    """The value with the floats that are no numbers of JSON (inf, -inf, nan) as their text, all the way down.
+
+    1e400 on the wire is a float that is infinite. Written as Infinity it made the line one no strict reader
+    can load; "inf" is what the argument was.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _infinite_as_text(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_infinite_as_text(item) for item in value]
+    return value
+
+
+def _write_whole(descriptor: int, data: bytes, where: str) -> None:
+    """The whole of data to the file: in one write normally, the rest after a short one.
+
+    os.write may write a part of what it was asked to and say so by the number it returns (it raised nothing
+    on a RAM disk of 2 MB, having written 3 595 of 7 000 208 bytes). Unnoticed, the file kept half a line
+    with the next one glued to it, and status said all was well. A write that puts out nothing at all is
+    refused: nothing is left for the next line to be glued to.
+    """
+    view = memoryview(data)
+    while view:
+        written = os.write(descriptor, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "nothing written of the line", where)
+        view = view[written:]
 
 
 def _os_user() -> str | None:

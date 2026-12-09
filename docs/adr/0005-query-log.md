@@ -14,13 +14,13 @@ not next to the database, and writes only a log on stderr, which the agent usual
 |---|---|---|
 | Switching on | the `PG_EXPLORER_MCP_QUERY_LOG` variable with a path to a file; without it the log is off | by default nothing is written to disk |
 | Format | JSON Lines: one line per tool call | readable with `jq`, loads into any log system |
-| What is written | time (UTC), OS user, PID, role and database, tool, the arguments in full (including the SQL text), outcome (`ok`, `refused`, `error`, `unavailable`, `failed`), the text of the refusal or error, the number of rows the agent's query returned, duration | this is enough to answer "who, what, when and how it ended" |
+| What is written | time (UTC), OS user, PID, role and database, tool, the arguments in full (including the SQL text; a lone surrogate as its `\uXXXX` escape, a number that is not JSON as its text), outcome (`ok`, `refused`, `error`, `unavailable`, `failed`), the text of the refusal or error, the number of rows the agent's query returned, duration | this is enough to answer "who, what, when and how it ended", and the line stays JSON whatever came in |
 | What is not written | the data rows themselves and the tool answers | the log must not become a copy of the data |
 | File permissions | created with mode 600 | literals in SQL may contain personal data |
-| Writing | the file is opened for every line with `O_APPEND`, and the line goes out in a single write | several agent sessions write to one file without mixing lines; `logrotate` moves the file without restarting the server |
+| Writing | the file is opened for every line with `O_APPEND`, and the line goes out in one write normally; the rest after a short write (`os.write` returns how much it wrote, and is asked for the rest until the line is whole) | several agent sessions write to one file without mixing lines; `logrotate` moves the file without restarting the server. A short write unnoticed left half a line with the next one glued to it |
 | Symbolic links | a link in place of the file is rejected (`O_NOFOLLOW`) | a link planted in a shared folder will not redirect the writes into someone else's file |
 | Path | absolute only, `~` is allowed | the server's working folder depends on the agent and is unpredictable |
-| Write failure | the tool call is not interrupted; `status` shows the reason, stderr gets a warning | the log is auxiliary; the agent's work matters more |
+| Write failure | the tool call is not interrupted, whatever fails: the file, or the line itself (an argument `json` cannot encode); `status` shows the reason, stderr gets a warning | the log is auxiliary; the agent's work matters more |
 | Rotation | none built in | `logrotate` (with `create`) or moving the file: the server creates a new one on the next write |
 
 ## What the log is not

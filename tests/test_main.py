@@ -14,11 +14,31 @@ from pg_explorer_mcp import __main__ as entry
 from pg_explorer_mcp import i18n
 from pg_explorer_mcp.db import Database
 from pg_explorer_mcp.glossary import Glossary
-from pg_explorer_mcp.protocol import MAX_MESSAGE_BYTES, PARSE_ERROR, Server
+from pg_explorer_mcp.protocol import (
+    MAX_MESSAGE_BYTES,
+    PARSE_ERROR,
+    Server,
+)
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.stand_tools import STAND_ONLY_TOOLS
 from pg_explorer_mcp.stands import Pool, Registry
-from tests.helpers import ROOT, STANDS_ON, loaded, rpc, sections, write
+from tests.helpers import (
+    ONE_LINE,
+    REFUSED,
+    ROOT,
+    STANDS_ON,
+    echoed,
+    how_answered,
+    least_depth_that,
+    loaded,
+    nested_json,
+    request_with_id,
+    rpc,
+    run_stdio_lines,
+    sections,
+    sized_ping,
+    write,
+)
 
 
 def test_main_answers_every_request_until_input_ends(unreachable_env: dict[str, str]) -> None:
@@ -46,6 +66,99 @@ def test_a_line_nested_deeper_than_the_json_scanner_goes_kills_nothing_and_the_n
     assert entry.main(stdin, stdout, env=unreachable_env) == 0
     parse_error, listed = [json.loads(line) for line in stdout.getvalue().splitlines()]
     assert parse_error["error"]["code"] == PARSE_ERROR
+    assert (listed["id"], "tools" in listed["result"]) == (1, True)
+
+
+def main_answers(env: dict[str, str], lines: list[bytes]) -> list[bytes]:
+    """What main() writes back to these very lines, in-process."""
+    stdout = io.BytesIO()
+    assert entry.main(io.BytesIO(b"".join(line + b"\n" for line in lines)), stdout, env=env) == 0
+    return [line for line in stdout.getvalue().splitlines() if line.strip()]
+
+
+INVALID_FINITE_ID = (
+    b'{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request: id must be a finite number"}}'
+)
+
+
+def test_main_answers_every_depth_around_the_json_limits(unreachable_env: dict[str, str]) -> None:
+    """The other side of the scanner's limit: a line it takes, short of that, whose echo the encoder refuses.
+    The depth is asked through main() itself, as its frames are the ones the limit counts with; the sweep goes
+    over both kinds of nesting, list and dict, and nothing comes back that is not JSON."""
+
+    def decodes(depth: int) -> bool:
+        [reply] = main_answers(unreachable_env, [request_with_id(nested_json(depth, "dict"))])
+        return b'"code":-32700' not in reply
+
+    near = least_depth_that(decodes)
+    depths = range(near - 8, near + 4)
+    nested = [(kind, depth) for kind in ("list", "dict") for depth in depths]
+    lines = [request_with_id(nested_json(depth, kind)) for kind, depth in nested]
+    lines.append(b'{"jsonrpc":"2.0","id":1e400,"method":"ping"}')
+    lines.append(json.dumps(rpc(1, "tools/list")).encode())
+    replies = main_answers(unreachable_env, lines)
+    assert len(replies) == len(lines)
+    how = [how_answered(reply, echoed(nested_json(depth, kind))) for reply, (kind, depth) in zip(replies, nested)]
+    for kind in ("list", "dict"):
+        of_kind = [answer for answer, (nested_kind, _) in zip(how, nested) if nested_kind == kind]
+        assert of_kind == sorted(of_kind)  # echoed, then the one line, then the parse error
+    assert ONE_LINE in how[len(depths) :]  # with dicts the window is on every Python
+    assert replies[-2] == INVALID_FINITE_ID
+    listed = json.loads(replies[-1])
+    assert (listed["id"], "tools" in listed["result"]) == (1, True)
+
+
+def fresh_server_answer(env: dict[str, str], line: bytes) -> bytes:
+    """What a fresh `python -I run.py` answers to this one line."""
+    replies, proc = run_stdio_lines([line], env, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    assert len(replies) == 1, replies
+    return replies[0]
+
+
+def server_decoder_limit(env: dict[str, str]) -> int:
+    """The least depth of a nested id the server's own process refuses: asked of fresh `python -I run.py` processes,
+    by doubling and then by halving.
+
+    json's limits move with the Python, with the platform's stack and with the frames already on it, and what a
+    frame costs is the platform's too, so another process cannot tell them for the server."""
+
+    def decodes(depth: int) -> bool:
+        nested = nested_json(depth, "dict")
+        reply = fresh_server_answer(env, request_with_id(nested))
+        return how_answered(reply, echoed(nested)) != REFUSED
+
+    return least_depth_that(decodes)
+
+
+def test_an_id_from_between_the_json_limits_does_not_kill_the_process(unreachable_env: dict[str, str]) -> None:
+    """What killed the server for good. The line passes json.loads, its echo does not pass json.dumps, and the
+    RecursionError was raised outside the try of handle_line: the process ended with a traceback, and every
+    request after it — here tools/list — went unanswered.
+
+    The limit is the server process's own, asked of fresh processes, and the lines go from the shallow end of a
+    band below it to past it. The band is wide, and no line is told what to answer: on 3.14 the limit of a
+    process with a large stack drifts between processes by more than a dozen levels, and a session that has
+    overflowed once is not the one that has not. What must hold is that every line is answered with JSON, that
+    the window between the limits is among the answers, and that the server goes on."""
+    limit = server_decoder_limit(unreachable_env)
+    band = (limit - 400, limit - 333, limit - 266, limit - 199, limit - 132, limit - 65, limit - 12, limit - 1)
+    lines = [request_with_id(nested_json(depth, "dict")) for depth in band]
+    lines.append(request_with_id(nested_json(50)))  # shallow: the server is alive after them
+    lines += [request_with_id(nested_json(limit + step, "dict")) for step in (0, 2, 200)]
+    lines.append(request_with_id(nested_json(50)))  # and after the lines past the limit
+    lines.append(json.dumps(rpc(1, "tools/list")).encode())
+    replies, proc = run_stdio_lines(lines, unreachable_env, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    assert b"Traceback" not in proc.stderr
+    assert len(replies) == len(lines)
+    of_band = [how_answered(reply, echoed(nested_json(depth, "dict"))) for reply, depth in zip(replies, band)]
+    assert ONE_LINE in of_band  # the line that used to kill the process was among those sent
+    assert replies[8] == echoed(nested_json(50))
+    for reply, depth in zip(replies[9:12], (limit, limit + 2, limit + 200)):
+        assert how_answered(reply, echoed(nested_json(depth, "dict"))) in (ONE_LINE, REFUSED)
+    assert replies[12] == echoed(nested_json(50))
+    listed = json.loads(replies[13])
     assert (listed["id"], "tools" in listed["result"]) == (1, True)
 
 
@@ -167,10 +280,14 @@ def test_a_new_setting_name_wins_over_its_old_twin(unreachable_env: dict[str, st
 
 
 class Flood:
-    """What a client sends, counting the longest line read back: one far past the limit, then a request."""
+    """What a client sends, counting the longest line read back.
 
-    def __init__(self, request: bytes) -> None:
-        self.sent = io.BytesIO(b"x" * (MAX_MESSAGE_BYTES + 50_000) + b"\n" + request + b"\n")
+    One long line (far past the limit unless one is given), then a request.
+    """
+
+    def __init__(self, request: bytes, first: bytes | None = None) -> None:
+        opening = first if first is not None else b"x" * (MAX_MESSAGE_BYTES + 50_000)
+        self.sent = io.BytesIO(opening + b"\n" + request + b"\n")
         self.longest = 0
 
     def readline(self, size: int = -1) -> bytes:
@@ -188,3 +305,42 @@ def test_a_line_past_the_limit_is_never_read_whole(unreachable_env: dict[str, st
     too_long, status = (json.loads(line) for line in stdout.getvalue().splitlines())
     assert "exceeds" in too_long["error"]["message"]
     assert "database: unavailable" in status["result"]["content"][0]["text"]
+
+
+def test_a_message_of_exactly_the_limit_is_answered_through_the_transport(unreachable_env: dict[str, str]) -> None:
+    """The transport reads a line up to MAX_MESSAGE_BYTES and one byte more, and hands it over with its newline: a
+    message of exactly the limit arrived as one byte more than the limit, and handle_line refused it as exceeding it.
+    The limit is on the message: through main() the limit is answered, one byte more is the parse error, and the
+    request after it is answered as usual."""
+    lines = [
+        sized_ping(MAX_MESSAGE_BYTES - 1),
+        sized_ping(MAX_MESSAGE_BYTES),
+        sized_ping(MAX_MESSAGE_BYTES + 1),
+        json.dumps(rpc(1, "tools/list")).encode(),
+    ]
+    replies = main_answers(unreachable_env, lines)
+    assert replies[:2] == [b'{"jsonrpc":"2.0","id":1,"result":{}}'] * 2
+    assert "exceeds" in json.loads(replies[2])["error"]["message"]
+    assert "tools" in json.loads(replies[3])["result"]
+
+
+def test_a_message_of_exactly_the_limit_costs_no_byte_more_of_memory(unreachable_env: dict[str, str]) -> None:
+    """Taking the message of exactly the limit costs nothing in memory: its line and its newline are read by the same
+    readline of MAX_MESSAGE_BYTES and one byte more, and nothing is read past the newline."""
+    flood = Flood(json.dumps(rpc(1, "tools/list")).encode(), first=sized_ping(MAX_MESSAGE_BYTES))
+    stdout = io.BytesIO()
+    assert entry.main(cast(BinaryIO, flood), stdout, env=unreachable_env) == 0
+    assert flood.longest == MAX_MESSAGE_BYTES + 1
+    answered, listed = (json.loads(line) for line in stdout.getvalue().splitlines())
+    assert answered == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert "tools" in listed["result"]
+
+
+def test_a_carriage_return_before_the_newline_is_a_byte_of_the_message(unreachable_env: dict[str, str]) -> None:
+    """A line ended by CRLF: the newline is not counted, the carriage return before it is — it is not what ends the
+    line. Through the transport a CRLF client has one byte less than one ending lines with LF, and a message of
+    exactly the limit is still refused, as it was."""
+    lines = [sized_ping(MAX_MESSAGE_BYTES - 1) + b"\r", sized_ping(MAX_MESSAGE_BYTES) + b"\r"]
+    answered, refused = main_answers(unreachable_env, lines)
+    assert answered == b'{"jsonrpc":"2.0","id":1,"result":{}}'
+    assert "exceeds" in json.loads(refused)["error"]["message"]

@@ -22,7 +22,7 @@ from .aes import decrypt_cbc
 from .clients import app_data
 from .db import join_hosts, split_hosts
 from .i18n import t
-from .stands import SECTION_PART, Target, export_uuid, exported_sections
+from .stands import SECTION_PART, Target, export_uuid, exported_sections, load_registry
 from .user_files import discard, stage, staged_write
 from .watched import parse_service_file
 
@@ -35,6 +35,10 @@ _IDE_FOLDER = re.compile(r"([A-Za-z]+)(\d{4})\.(\d+)")  # the settings of one ve
 DEFAULT_STAND_PATTERN = r"(dev|ift)[-_ ]?\d+"  # letters, then a number, with or without a separator between
 _SEPARATORS = re.compile(r"[-_ ]+")  # what a stand the pattern found loses: DEV-27 is the stand dev27
 _NAME_WORD = re.compile(r"[a-z0-9_$]+")  # the words of a connection name that may make a stand name
+_TLS = ("sslmode", "sslrootcert")  # what the registry carries of TLS: libpq and pgjdbc take these names
+DBEAVER_SSL = "postgre_ssl"  # the network handler in which DBeaver keeps the TLS of a PostgreSQL connection
+# A client certificate and its key, as DBeaver names them since its dialog of the trust store and before it.
+_CLIENT_TLS = ("ssl.client.cert", "ssl.client.key", "clientCert", "clientKey")
 
 
 class ImportRefusedError(Exception):
@@ -55,6 +59,7 @@ class Connection:
     password: str | None = field(repr=False)  # a repr ends up in a failing assert or a debugger
     options: Mapping[str, str] = field(default_factory=dict)  # sslmode and the like
     tunnel: str | None = None  # through an SSH tunnel: the SSH server, or "" when the source does not name it
+    left_out: str | None = None  # said in the preview as the connection is left out, before anything else is looked at
 
     @property
     def endpoints(self) -> list[tuple[str, str]]:
@@ -109,7 +114,8 @@ def read_dbeaver(folder: Path) -> list[Connection]:
             continue
         configuration = entry.get("configuration", {})
         saved = credentials.get(identifier, {}).get("#connection", {})
-        host, port, database = dbeaver_address(configuration)
+        host, port, database, parameters = dbeaver_address(configuration)
+        tls, left_out = dbeaver_tls(configuration, parameters)
         connections.append(
             Connection(
                 source="DBeaver",
@@ -118,9 +124,11 @@ def read_dbeaver(folder: Path) -> list[Connection]:
                 host=host,
                 port=port,
                 database=database,
-                user=str(saved.get("user") or configuration.get("user") or ""),
+                user=parameters.get("user") or str(saved.get("user") or configuration.get("user") or ""),
                 password=saved.get("password") or None,
+                options=tls,
                 tunnel=dbeaver_tunnel(configuration),
+                left_out=left_out,
             )
         )
     return connections
@@ -140,24 +148,26 @@ def _dbeaver_credentials(path: Path) -> dict[str, dict[str, dict[str, str]]]:
     return decoded if isinstance(decoded, dict) else {}
 
 
-def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str]:
-    """Host, port and database of a DBeaver connection, the hosts as a libpq list when there are several.
+def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str, dict[str, str]]:
+    """Host, port, database and URL parameters of a DBeaver connection; several hosts as a libpq list.
 
     The URL comes first and the fields fill in what it lacks: a connection made by URL keeps DBeaver's
     defaults in its fields, "postgres" as the database among them, and a connection made by fields has
     its URL built from them anyway. DBeaver keeps several hosts as the host field "h1:6544,h2" with the
     port field 6544 and the URL jdbc:postgresql://h1:6544,h2:6544/db: a host without a port of its own
-    takes the port field.
+    takes the port field. The database is decoded as the driver decodes it (jdbc_address): a%20b and a+b
+    are "a b", and a%2Bb is "a+b". A bad escape, which makes the driver refuse the URL, stays as written.
     """
     host = str(configuration.get("host") or "")
     port = str(configuration.get("port") or "")
-    database = str(configuration.get("database") or "")
-    match = re.match(r"jdbc:postgresql://([^/?]+)/?([^?]*)", str(configuration.get("url") or ""))
+    url = str(configuration.get("url") or "")
+    match = re.match(r"jdbc:postgresql://([^/?]+)/?([^?]*)", url)
     pairs = _endpoints(match.group(1) if match else host, port or "5432")
-    database = (match.group(2) if match else "") or database
+    _, _, from_url, parameters = jdbc_address(url)
+    database = from_url or str(configuration.get("database") or "")
     if not pairs:
-        return "", port or "5432", database
-    return (*join_hosts(pairs), database)
+        return "", port or "5432", database, parameters
+    return (*join_hosts(pairs), database, parameters)
 
 
 def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
@@ -195,6 +205,59 @@ def dbeaver_tunnel(configuration: Mapping[str, object]) -> str | None:
 
 def _switched_on(value: object) -> bool:
     return str(value).strip().lower() == "true"  # true in JSON, or the text of an XML element
+
+
+def _text(value: object) -> str:
+    """A setting as text, whatever its type in the file; "" when it is not there or empty."""
+    return str(value).strip() if value is not None else ""
+
+
+def dbeaver_tls(
+    configuration: Mapping[str, object], parameters: Mapping[str, str]
+) -> tuple[dict[str, str], str | None]:
+    """The TLS of a DBeaver connection as the registry carries it, and why it cannot carry the connection.
+
+    DBeaver keeps the TLS of a PostgreSQL connection in its SSL handler (handlers.postgre_ssl: sslMode,
+    ssl.ca.cert, ssl.client.cert and ssl.client.key; before its dialog of the trust store: rootCert,
+    clientCert and clientKey), among the driver properties (configuration.properties: ssl, sslmode,
+    sslrootcert) and in the URL. The driver takes the URL over the properties, and DBeaver puts the
+    properties over the handler's settings; so does this. A handler that is switched on with no mode
+    reaches the driver as ssl=true, which then verifies the certificate of the server (verify-full): the
+    registry says the same, where libpq on its own would only prefer TLS. A client certificate or key is
+    not carried by the registry: the connection is left out with the reason returned.
+    """
+    handlers = configuration.get("handlers")
+    handler = handlers.get(DBEAVER_SSL) if isinstance(handlers, dict) else None
+    handler_settings: dict[str, object] = {}
+    if isinstance(handler, dict) and _switched_on(handler.get("enabled")):
+        properties = handler.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        if any(_text(properties.get(key)) for key in _CLIENT_TLS):
+            return {}, t("import.client_certificate")
+        handler_settings = {
+            "ssl": True,  # what DBeaver passes to the driver for a handler that is switched on
+            "sslmode": properties.get("sslMode"),
+            "sslrootcert": properties.get("ssl.ca.cert") or properties.get("rootCert"),
+        }
+    driver = configuration.get("properties")
+    layers: tuple[Mapping[str, object], ...] = (
+        handler_settings,
+        driver if isinstance(driver, dict) else {},
+        parameters,
+    )
+    settings: dict[str, str] = {}
+    on: bool | None = None  # whether the driver uses TLS at all, as the last layer that says so tells it
+    for layer in layers:
+        for key in _TLS:
+            value = _text(layer.get(key))
+            if value:
+                settings[key] = value
+        if layer.get("ssl") is not None:
+            text = _text(layer["ssl"])
+            on = text.lower() == "true" or text == ""  # ssl=true, or ssl left empty, is on for the driver
+    if on and "sslmode" not in settings:
+        settings["sslmode"] = "verify-full"
+    return settings, None
 
 
 def _ssh_address(host: object, port: object) -> str:
@@ -365,14 +428,22 @@ def jdbc_address(url: str) -> tuple[str, str, str, dict[str, str]]:
     return host, port, unquote_plus(match.group(2)), dict(parse_qsl(match.group(3)))
 
 
-def read_pg_service(path: Path) -> list[Connection]:
-    """Every section of a pg_service.conf file as a connection, but for the copies install.py export wrote."""
+def read_pg_service(path: Path, registered: Mapping[str, str] | None = None) -> list[Connection]:
+    """Every section of a pg_service.conf file as a connection, but for the copies install.py export wrote.
+
+    registered names the sections the registry reads already, each with the file it reads it from
+    (registered_sections). Such a section is left out too: the import names a connection after its login,
+    stand.database.user, so one with a login per schema would be copied under another name next to the
+    original, and the registry would hold the stand twice. That is what happens when the file is the
+    registry's own ~/.pg_service.conf, so the connection carries the reason for the preview.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise ImportRefusedError(t("import.unreadable", path=path, error=exc)) from exc
     sections, _ = parse_service_file(text)
     copies = exported_sections(text)
+    known = {name.lower(): source for name, source in (registered or {}).items()}
     extras = ("sslmode", "sslrootcert", "connect_timeout")
     return [
         Connection(
@@ -385,10 +456,24 @@ def read_pg_service(path: Path) -> list[Connection]:
             user=options.get("user", ""),
             password=options.get("password") or None,
             options={key: options[key] for key in extras if options.get(key)},
+            left_out=t("import.in_registry", path=known[name.lower()]) if name.lower() in known else None,
         )
         for name, options in sections.items()
         if name not in copies
     ]
+
+
+def registered_sections(env: Mapping[str, str]) -> dict[str, str]:
+    """The sections the registry reads, by name, each with the file it comes from.
+
+    What an import must not bring in again. Every stand is read, whatever PG_EXPLORER_MCP_STANDS asks the
+    server for: that is the agent's setting. A copy an export wrote into a service file is no stand, and
+    the registry takes the first file when two name a section alike, so a later one is not read either.
+    """
+    registry = load_registry(env, patterns=["*"])
+    if registry is None:
+        return {}
+    return {target.name: target.source for target in registry.targets}
 
 
 # --- planning ------------------------------------------------------------------------------------
@@ -455,6 +540,8 @@ def plan(connections: Iterable[Connection], pattern: re.Pattern[str]) -> Plan:
 
 
 def _problem(connection: Connection, stand: str | None) -> str | None:
+    if connection.left_out is not None:
+        return connection.left_out
     if connection.tunnel is not None:  # its host is the database's as the SSH server sees it, often localhost
         return t("import.ssh_tunnel", server=connection.tunnel) if connection.tunnel else t("import.ssh_tunnel_unnamed")
     if not connection.host:

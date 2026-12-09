@@ -6,13 +6,16 @@ pg_mcp_demo_it and the role mcp_demo_it_agent are made and dropped here.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 from collections.abc import Iterator
 
 import demo
 import pytest
 
-from pg_explorer_mcp.db import Database
+from pg_explorer_mcp import environment
+from pg_explorer_mcp.db import Database, Settings
 from pg_explorer_mcp.tools import Tool, ToolError, build_tools
 from tests.helpers import ROOT, it_suffix
 
@@ -24,11 +27,18 @@ PASSWORD = "demo-it"  # noqa: S105
 
 
 @pytest.fixture(scope="module")
-def tools() -> Iterator[dict[str, Tool]]:
-    assert demo.main(["--database", DATABASE, "--role", ROLE, "--drop"]) == 0
-    assert demo.main(["--database", DATABASE, "--role", ROLE, "--password", PASSWORD]) == 0
-    env = dict(os.environ, PGDATABASE=DATABASE, PGUSER=ROLE, PGPASSWORD=PASSWORD)
-    database = Database(env)
+def made() -> tuple[dict[str, str], str]:
+    """The demo database made by scripts/demo.py, the environment of its agent, and what demo.py printed."""
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert demo.main(["--database", DATABASE, "--role", ROLE, "--drop"]) == 0
+        assert demo.main(["--database", DATABASE, "--role", ROLE, "--password", PASSWORD]) == 0
+    return dict(os.environ, PGDATABASE=DATABASE, PGUSER=ROLE, PGPASSWORD=PASSWORD), output.getvalue()
+
+
+@pytest.fixture(scope="module")
+def tools(made: tuple[dict[str, str], str]) -> Iterator[dict[str, Tool]]:
+    database = Database(made[0])
     yield {tool.name: tool for tool in build_tools(database, str(ROOT), profile="analyst")}
     database.close()
     assert demo.main(["--database", DATABASE, "--role", ROLE, "--drop"]) == 0
@@ -92,6 +102,28 @@ def test_hr_does_not_exist_for_the_agent(tools: dict[str, Tool]) -> None:
         tools["describe_table"].call({"table": "hr.salaries"})
     with pytest.raises(ToolError, match="permission denied for schema hr"):
         tools["run_select"].call({"query": "SELECT * FROM hr.employees"})
+
+
+def test_what_demo_py_prints_is_the_password_command_and_the_registration(made: tuple[dict[str, str], str]) -> None:
+    """The password used to come as a line of the password file, in clear (ADR 0012), and the registration
+    named no client: it went to GigaCode CLI, the default, where the quick start names Qwen Code."""
+    env, out = made
+    settings = Settings.from_env(environment.with_legacy_names(env))
+    script = str(ROOT / "install.py")
+    password = f"  python3 {script} password --host {settings.host}"
+    if settings.port != 5432:
+        password += f" --port {settings.port}"  # the port is named when it is not the default
+    password += f" --database {DATABASE} --user {ROLE}"
+    register = f"  PGDATABASE={DATABASE} PGUSER={ROLE} python3 {script} --client qwen --profile analyst"
+    assert out.splitlines()[-3:] == [
+        password,
+        "then register the server for the demo (--client qwen is for Qwen Code; GigaCode CLI needs no --client):",
+        register,
+    ]
+    assert "install.py password --host" in out
+    assert ".pgpass" not in out
+    assert f"{settings.host}:{settings.port}" not in out  # no host:port:database:role line of the password file
+    assert PASSWORD not in out  # the password goes into the store from a terminal, never onto the screen
 
 
 def test_the_data_is_the_same_on_every_copy(tools: dict[str, Tool]) -> None:

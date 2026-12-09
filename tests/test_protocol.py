@@ -17,13 +17,29 @@ from pg_explorer_mcp.protocol import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SUPPORTED_PROTOCOL_VERSIONS,
+    UNENCODABLE_REPLY,
     UNSUPPORTED_PROTOCOL_VERSION,
     InvalidParamsError,
     Server,
+    _encode,
+    _error,
     negotiate_protocol_version,
 )
 from pg_explorer_mcp.tools import Tool, ToolError
-from tests.helpers import MODERN_META, rpc
+from tests.helpers import (
+    BACK,
+    MODERN_META,
+    ONE_LINE,
+    REFUSED,
+    echoed,
+    how_answered,
+    least_depth_that,
+    nested_json,
+    request_with_id,
+    rpc,
+    sized_ping,
+    strict_json,
+)
 
 
 def _fail(args: dict[str, Any]) -> str:  # noqa: ARG001
@@ -214,6 +230,21 @@ class TestLegacyProtocol:
         assert json.loads(reply)["error"]["code"] == PARSE_ERROR
         assert "exceeds" in json.loads(reply)["error"]["message"]
 
+    @pytest.mark.parametrize("ending", [b"", b"\n"], ids=["the-last-line-without-a-newline", "newline-terminated"])
+    def test_a_message_of_exactly_the_limit_is_taken_and_one_byte_more_is_not(
+        self, server: Server, ending: bytes
+    ) -> None:
+        """The limit is on the message, not on its line. The newline that ends the line was counted in it: a message of
+        exactly MAX_MESSAGE_BYTES bytes arrives from the transport with its newline, one byte more than the limit, and
+        was refused as exceeding it. One byte under the limit and the limit itself are answered; one byte more is the
+        parse error every longer message gets."""
+        for size in (MAX_MESSAGE_BYTES - 1, MAX_MESSAGE_BYTES):
+            assert server.handle_line(sized_ping(size) + ending) == b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        refused = server.handle_line(sized_ping(MAX_MESSAGE_BYTES + 1) + ending)
+        assert refused is not None
+        assert json.loads(refused)["error"]["code"] == PARSE_ERROR
+        assert "exceeds" in json.loads(refused)["error"]["message"]
+
     def test_reply_is_one_ascii_line_whatever_the_tool_returns(self, server: Server) -> None:
         message = rpc(7, "tools/call", {"name": "echo", "arguments": {"text": "таблица\nзаказы"}})
         reply = server.handle_line(json.dumps(message).encode("utf-8"))
@@ -265,6 +296,160 @@ class TestModernProtocol:
 
     def test_discover_without_meta_is_still_answered(self, server: Server) -> None:
         assert call(server, "server/discover")["result"]["supportedVersions"] == ["2026-07-28"]
+
+
+class TestTheOutputSeam:
+    """A reply the encoder cannot take is answered by the one line that always encodes, and the server goes on.
+
+    json's decoder and encoder have limits of their own, one just above the other: an id nested one level short
+    of the decoder's limit is taken in, and its echo is past the encoder's. handle_line caught the decoder
+    alone, so the encoder's RecursionError went out of main(): in the real process every request after went
+    unanswered. The depths are never written down here: the limits move with the Python (about 990 on 3.9,
+    from 58 000 upwards on 3.14) and, on 3.9, with every frame on the stack. So each test asks the server
+    through one chain of frames, always the same, and reads the answers as bytes."""
+
+    @pytest.fixture
+    def near_the_decoder_limit(self, server: Server) -> int:
+        """About the least depth of a nested id the decoder refuses, from this fixture's own frames.
+
+        A test's calls sit a few frames elsewhere, which on 3.9 is a few levels: the tests look around this
+        number for the window between the limits instead of trusting it to the level."""
+
+        def decodes(depth: int) -> bool:
+            reply = server.handle_line(request_with_id(nested_json(depth, "dict")))
+            assert reply is not None
+            return b'"code":-32700' not in reply
+
+        return least_depth_that(decodes)
+
+    def test_an_id_from_the_window_between_the_limits_is_answered_and_the_server_goes_on(
+        self, server: Server, near_the_decoder_limit: int
+    ) -> None:
+        """The window: json.loads takes the line, json.dumps of its echo raises RecursionError. Dicts, where the
+        encoder's limit is far below the decoder's on 3.14 too, so the window is there on every Python."""
+
+        def ask(line: bytes) -> bytes | None:
+            return server.handle_line(line)
+
+        def outcome(line: bytes, echo: bytes) -> int:
+            """How the line was answered; every line of this test goes through these same two frames."""
+            reply = ask(line)
+            assert reply is not None
+            return how_answered(reply, echo)
+
+        window: list[int] = []
+        for depth in range(near_the_decoder_limit - 20, near_the_decoder_limit + 21):
+            nested = nested_json(depth, "dict")
+            if outcome(request_with_id(nested), echoed(nested)) == ONE_LINE:
+                window.append(depth)
+        assert window  # the window is real on this Python: taken in, and its echo refused
+        top = window[-1]
+        assert outcome(request_with_id(nested_json(top + 1, "dict")), b"") == REFUSED  # above it the decoder stops
+        assert strict_json(UNENCODABLE_REPLY) == _error(
+            None, INTERNAL_ERROR, "Internal error: the reply cannot be encoded"
+        )
+        # The batch is one level around the request, params and _meta two around the version asked for.
+        assert outcome(b"[" + request_with_id(nested_json(top - 1, "dict")) + b"]", b"") == ONE_LINE
+        assert (
+            outcome(
+                b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{'
+                b'"io.modelcontextprotocol/protocolVersion":' + nested_json(top - 2, "dict") + b"}}}",
+                b"",
+            )
+            == ONE_LINE
+        )
+        assert [tool["name"] for tool in call(server, "tools/list")["result"]["tools"]] == [
+            "echo",
+            "fail",
+            "need",
+            "crash",
+        ]
+
+    @pytest.mark.parametrize("kind", ["list", "dict"])
+    def test_every_depth_around_the_limits_is_answered_with_json_and_the_server_goes_on(
+        self, server: Server, kind: str
+    ) -> None:
+        """A sweep over both kinds of nesting: below both limits the id comes back, between them comes the one
+        error line, past the decoder's a parse error — in that order, never an exception, never a line that is
+        not JSON. The limit is asked for each kind apart: on Windows with 3.14 the two are not the same."""
+
+        def ask(line: bytes) -> bytes | None:
+            return server.handle_line(line)
+
+        def outcome(line: bytes, echo: bytes) -> int:
+            """How the line was answered; every line of this test goes through these same two frames."""
+            reply = ask(line)
+            assert reply is not None
+            return how_answered(reply, echo)
+
+        def decodes(depth: int) -> bool:
+            nested = nested_json(depth, kind)
+            return outcome(request_with_id(nested), echoed(nested)) != REFUSED
+
+        near = least_depth_that(decodes)  # asked three frames deeper than the sweep goes: a few levels lower on 3.9
+        outcomes = []
+        for depth in range(near - 24, near + 25):
+            nested = nested_json(depth, kind)
+            outcomes.append(outcome(request_with_id(nested), echoed(nested)))
+        assert outcomes == sorted(outcomes)  # echoed, then the one line, then the parse error
+        assert outcomes[-1] == REFUSED
+        if kind == "dict":  # with lists the window is one level, where a platform's frames may leave none
+            assert ONE_LINE in outcomes
+        far_below = max(1, near // 4)  # a quarter of the decoder's limit: under the encoder's on every platform
+        nested = nested_json(far_below, kind)
+        assert outcome(request_with_id(nested), echoed(nested)) == BACK
+        assert call(server, "ping")["result"] == {}
+
+    @pytest.mark.parametrize("number", [b"1e400", b"-1e400", b"1e309", b"999e999"])
+    def test_an_id_past_every_number_is_an_invalid_request(self, server: Server, number: bytes) -> None:
+        """1e400 on the wire is a float that is infinite: echoed back it was written as Infinity, which is not JSON."""
+        reply = server.handle_line(b'{"jsonrpc":"2.0","id":' + number + b',"method":"ping"}')
+        assert reply is not None
+        assert strict_json(reply) == {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": INVALID_REQUEST, "message": "Invalid request: id must be a finite number"},
+        }
+
+    def test_a_long_whole_number_is_still_an_id(self, server: Server) -> None:
+        reply = server.handle_line(b'{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"ping"}')
+        assert reply is not None
+        assert strict_json(reply)["id"] == 123456789012345678901234567890
+
+    def test_a_non_finite_id_in_a_batch_is_refused_in_its_place(self, server: Server) -> None:
+        reply = server.handle_line(b'[{"jsonrpc":"2.0","id":1e400,"method":"ping"},' + request_with_id(b"7") + b"]")
+        assert reply is not None
+        assert [answer["id"] for answer in strict_json(reply)] == [None, 7]
+
+    def test_a_non_finite_number_elsewhere_gets_the_line_that_always_encodes(self, server: Server) -> None:
+        """The version asked for is echoed in data.requested; it is not written as Infinity."""
+        reply = server.handle_line(
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{'
+            b'"io.modelcontextprotocol/protocolVersion":1e400}}}'
+        )
+        assert reply == UNENCODABLE_REPLY
+
+
+def test_encode_answers_the_one_line_for_what_json_cannot_take() -> None:
+    """Every way json.dumps refuses a payload: a type, a number that is not JSON, a depth."""
+    assert _encode({"x": b"bytes"}) == UNENCODABLE_REPLY
+    assert _encode({"x": float("inf")}) == UNENCODABLE_REPLY
+    assert _encode({"x": float("-inf")}) == UNENCODABLE_REPLY
+    assert _encode({"x": float("nan")}) == UNENCODABLE_REPLY
+    assert _encode({"x": 1.5}) == b'{"x":1.5}'
+    assert UNENCODABLE_REPLY.isascii()
+    assert b"\n" not in UNENCODABLE_REPLY
+
+    def nested(depth: int) -> Any:
+        value: Any = 0
+        for _ in range(depth):
+            value = [value]
+        return value
+
+    limit = least_depth_that(lambda depth: _encode(nested(depth)) != UNENCODABLE_REPLY)
+    assert limit > 64
+    whole = b"[" * (limit - 1) + b"0" + b"]" * (limit - 1)
+    assert _encode(nested(limit - 1)) == whole  # one level short of it the payload goes out whole
 
 
 def test_every_tool_answer_goes_through_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:

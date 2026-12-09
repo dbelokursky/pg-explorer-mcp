@@ -21,6 +21,7 @@ EN: dict[str, str] = {
         "PGPORT={value!r} lists {ports} ports for {hosts} hosts: give one port for all of them, or one for each"
     ),
     "db.every_host_failed": "None of the hosts let the login in. {failures}",
+    "db.every_attempt_failed": "None of the ways of connecting to {where} let the login in. {failures}",
     "db.lost": "Lost the connection to {target}: {error}",
     "db.busy": "{target} is still running a statement of an earlier call that ran out of time; ask again.",
     "db.session_setup": "Connected, but could not set up a read-only session: {error}",
@@ -34,6 +35,14 @@ EN: dict[str, str] = {
         "from this machine (VPN?)."
     ),
     "db.unresolved": "Host {host!r} cannot be resolved. Check PGHOST.",
+    "db.unencodable_setting": (
+        "{name} holds a broken character that no encoding can send to the server (a lone surrogate). Check how "
+        "that variable is set: a file saved in another encoding, a terminal with another code page."
+    ),
+    "db.unencodable_statement": (
+        "PostgreSQL cannot receive the request: a name or a value in it is a broken character that no encoding "
+        "can send (a lone surrogate). Check how it is written."
+    ),
     "db.timeout": "Connecting to {where} timed out. The host may be behind a firewall or a VPN.",
     "db.unreachable": "{where} is unreachable from this machine: {error}. Connect the VPN and check PGHOST.",
     "db.dropped": (
@@ -65,6 +74,7 @@ RU: dict[str, str] = {
         "PGPORT={value!r}: портов {ports}, а хостов {hosts}; укажите один порт для всех или по одному на хост"
     ),
     "db.every_host_failed": "Ни один из хостов не пустил. {failures}",
+    "db.every_attempt_failed": "Ни один из способов подключения к {where} не пустил. {failures}",
     "db.lost": "Соединение с {target} потеряно: {error}",
     "db.busy": "{target} ещё выполняет запрос прошлого вызова, которому не хватило времени; спросите ещё раз.",
     "db.session_setup": "Подключение есть, но включить сессию только на чтение не удалось: {error}",
@@ -78,6 +88,15 @@ RU: dict[str, str] = {
         "с этой машины (нужен VPN?)."
     ),
     "db.unresolved": "Имя хоста {host!r} не находится в DNS. Проверьте PGHOST.",
+    "db.unencodable_setting": (
+        "В {name} есть повреждённый символ, который ни одна кодировка не отправит серверу (одиночный суррогат). "
+        "Проверьте, откуда взята эта переменная: файл сохранён в другой кодировке, терминал с другой кодовой "
+        "страницей."
+    ),
+    "db.unencodable_statement": (
+        "PostgreSQL не получит запрос: в имени или значении есть повреждённый символ, который ни одна кодировка "
+        "не отправит (одиночный суррогат). Проверьте, как он записан."
+    ),
     "db.timeout": "Подключение к {where} не дождалось ответа. Возможно, хост закрыт файрволом или нужен VPN.",
     "db.unreachable": "{where} недоступен с этой машины: {error}. Подключите VPN и проверьте PGHOST.",
     "db.dropped": (

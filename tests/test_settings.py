@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import socket
 import ssl
+import struct
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -181,6 +185,33 @@ def test_scram_login_without_a_password_gets_the_hint_of_the_command(monkeypatch
     assert "Set the password with" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PGUSER", "po\udcffter"),
+        ("PGDATABASE", "ba\udcffse"),
+        ("PGPASSWORD", "pa\udcffs"),
+        ("PGHOST", "ho\udcffst"),
+    ],
+)
+def test_a_setting_no_encoding_can_send_names_the_setting_and_the_host_is_not_down(
+    unreachable_env: dict[str, str], variable: str, value: str
+) -> None:
+    """os.environ may hold a byte that is no UTF-8 as a lone surrogate. The driver failed on it with a UnicodeError
+    that nothing caught: an internal error with a traceback. Nothing reached the host: it is not down."""
+    database = Database(dict(unreachable_env, **{variable: value}))
+    with pytest.raises(DatabaseUnavailableError) as caught:
+        database.query("SELECT 1")
+    assert f"{variable} holds a broken character that no encoding can send" in str(caught.value)
+    assert "\udcff" not in str(caught.value)  # the value itself is never said: a password may be the one
+    assert caught.value.host_down is False
+
+
+def test_a_text_the_driver_refused_that_is_no_setting_of_ours_names_the_candidates() -> None:
+    refused = UnicodeEncodeError("utf-8", "something else", 0, 1, "surrogates not allowed")
+    assert "PGUSER, PGDATABASE or PGPASSWORD holds a broken character" in explain(refused, settings())
+
+
 class FakeConnection:
     """What db.py asks of a pg8000 connection once it is open, recording every statement it is sent."""
 
@@ -240,6 +271,26 @@ class FailingSetup(FakeConnection):
             raise pg8000.exceptions.InterfaceError("network error")
 
 
+class RefusingWhatCannotBeEncoded(FakeConnection):
+    """The driver's own refusal: a statement UTF-8 cannot carry fails before anything goes out (core.send_PARSE);
+    counts its close."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = 0
+
+    def execute_unnamed(self, sql: str) -> SimpleNamespace:
+        sql.encode("utf-8")
+        return super().execute_unnamed(sql)
+
+    def execute_simple(self, sql: str) -> SimpleNamespace:
+        sql.encode("utf-8")  # as send_QUERY: the text is encoded before anything goes out
+        return super().execute_simple(sql)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 class Dropping(FakeConnection):
     """A session that drops, as the driver reports it, at the first statement of its transaction; counts its close."""
 
@@ -297,6 +348,17 @@ class TestSessionSetup:
         assert caught.value.__cause__ is failure
         assert caught.value.host_down is down
 
+    def test_a_search_path_no_encoding_can_send_does_not_set_the_session_up(self) -> None:
+        """The schema the session was to look in first is a setting of the server's own; a lone surrogate in it
+        failed in the driver past every handler of the setup."""
+        path = "sche\udcffma"
+        conn = FailingSetup(UnicodeEncodeError("utf-8", path, 4, 5, "surrogates not allowed"))
+        env = {"PGUSER": "app", "PGPASSFILE": os.devnull, "PG_EXPLORER_MCP_SEARCH_PATH": path}
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session") as caught:
+            db._prepared(conn, Settings.from_env(env))
+        assert conn.closed == 1
+        assert caught.value.host_down is False
+
 
 class TestEveryCallIsOneTransaction:
     """A pooler in transaction mode may serve each transaction from another session, or reset the session
@@ -325,6 +387,50 @@ class TestEveryCallIsOneTransaction:
             "SELECT :x",
             "ROLLBACK",
         ]
+
+    def test_a_statement_no_encoding_can_send_fails_as_a_statement_and_keeps_the_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A lone surrogate in a name a tool puts into its SQL (sample_rows, describe_table): the driver raised
+        UnicodeEncodeError, which nothing caught — an internal error with a traceback, "failed" in the query log,
+        and a session left in the server's debt: with a parameter, Parse and Describe had gone out already, and
+        the next statement read their answers instead of its own."""
+        refusing = RefusingWhatCannotBeEncoded()
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: refusing)
+        database = Database({"PGUSER": "app", "PGPASSFILE": os.devnull})
+        with pytest.raises(QueryFailedError, match="PostgreSQL cannot receive the request") as caught:
+            database.query("SELECT '\ud800'")
+        assert isinstance(caught.value.__cause__, UnicodeEncodeError)
+        assert refusing.closed == 1  # closed, not rolled back: its ROLLBACK would have read the wrong messages
+        assert database.query("SELECT 1") == [[1]]  # on a session opened anew
+        assert refusing.closed == 1
+        assert [statement for statement in refusing.statements if statement.startswith(("SELECT", "ROLLBACK"))] == [
+            "SELECT 1",
+            "ROLLBACK",
+        ]
+
+    def test_a_begin_over_a_search_path_no_encoding_can_send_is_the_statements_own_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The schema to look in first is the server's own setting, and it goes into BEGIN. The session setup
+        refuses one no encoding can send already; a session that is open when the settings are read again (status
+        does that) meets it in BEGIN, where the driver fails the same way, before anything is sent: the statement's
+        own error, and the session is kept."""
+        refusing = RefusingWhatCannotBeEncoded()
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: refusing)
+        env = {"PGUSER": "app", "PGPASSFILE": os.devnull}
+        database = Database(env)
+        assert database.query("SELECT 1") == [[1]]  # the session is open, over a search_path that encodes
+        sent = len(refusing.statements)
+        database.settings = Settings.from_env({**env, "PG_EXPLORER_MCP_SEARCH_PATH": "sche\udcffma"})  # as reread()
+        with pytest.raises(QueryFailedError, match="PostgreSQL cannot receive the request") as caught:
+            database.query("SELECT 1")
+        assert isinstance(caught.value.__cause__, UnicodeEncodeError)
+        assert refusing.statements[sent:] == []  # BEGIN itself never went out
+        assert refusing.closed == 0
+        database.settings = Settings.from_env(env)
+        assert database.query("SELECT 1") == [[1]]  # on the same session
+        assert refusing.closed == 0
 
     def test_a_statement_without_parameters_is_unnamed_too_and_rolled_back_on_failure(
         self, connection: FakeConnection, monkeypatch: pytest.MonkeyPatch
@@ -472,6 +578,132 @@ class TestSeveralHosts:
             Database({"PGUSER": "app", "PGPASSFILE": os.devnull, "PGHOST": "h1,h2"}).server_info()
         assert caught.value.host_down is True
         assert str(caught.value).count("Nothing accepts connections") == 2
+
+
+class ServerWithoutTls:
+    """A server with no SSL that refuses every password, the way one with a wrong password or pg_hba.conf does:
+    "N" to an SSLRequest, ErrorResponse 28P01 to a startup packet. It notes what each connection came for."""
+
+    SSL_REQUEST = 80877103
+
+    def __init__(self) -> None:
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(8)
+        self.port = self.server.getsockname()[1]
+        self.came_for: list[str] = []  # "ssl" or "login", per message, in the order they came
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.close()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return  # closed
+            with client:
+                self._answer(client)
+
+    def _answer(self, client: socket.socket) -> None:
+        client.settimeout(5)
+        with contextlib.suppress(OSError):
+            while head := _exactly(client, 4):
+                (length,) = struct.unpack("!i", head)
+                message = _exactly(client, length - 4)
+                if struct.unpack("!i", message[:4])[0] == self.SSL_REQUEST:
+                    self.came_for.append("ssl")
+                    client.sendall(b"N")  # no SSL here: the client goes on in plain text or gives up
+                else:
+                    self.came_for.append("login")
+                    fields = b'SFATAL\0C28P01\0Mpassword authentication failed for user "app"\0\0'
+                    client.sendall(b"E" + struct.pack("!i", len(fields) + 4) + fields)
+                    return
+
+
+def _exactly(client: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        part = client.recv(count - len(data))
+        if not part:
+            return data
+        data += part
+    return data
+
+
+class TestBothWaysOfAllow:
+    """PGSSLMODE=allow tries the login in plain text and then over TLS: when both fail, both reasons are named."""
+
+    @pytest.fixture
+    def server(self) -> Iterator[ServerWithoutTls]:
+        refusing = ServerWithoutTls()
+        yield refusing
+        refusing.close()
+
+    def env(self, server: ServerWithoutTls, **overrides: str) -> dict[str, str]:
+        return {
+            "PGUSER": "app",
+            "PGPASSWORD": "wrong-password",
+            "PGHOST": "127.0.0.1",
+            "PGPORT": str(server.port),
+            "PGDATABASE": "app",
+            "PGSSLMODE": "allow",
+            "PGPASSFILE": os.devnull,
+            **overrides,
+        }
+
+    def test_a_wrong_password_on_a_server_without_tls_names_the_password_and_the_tls(
+        self, server: ServerWithoutTls
+    ) -> None:
+        """The first way fails with the server's own reason, the second mechanically ("Server refuses SSL"). The
+        second alone came out: the user was told to check PGSSLMODE and PGSSLROOTCERT, and nothing of the password."""
+        where = f"127.0.0.1:{server.port}"
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server)).query("SELECT 1")
+        text = str(caught.value)
+        assert caught.value.host_down is False
+        assert f"None of the ways of connecting to {where} let the login in. " in text
+        refused = "Login as 'app' failed: password authentication failed for user"
+        no_tls = f"TLS with {where} failed: Server refuses SSL. Check PGSSLMODE and PGSSLROOTCERT."
+        assert refused in text  # what to fix
+        assert no_tls in text  # the way that was only tried
+        assert text.index(refused) < text.index(no_tls)  # in the order the ways were tried
+        assert "Never paste it into the chat" in text
+        assert server.came_for == ["login", "ssl"]  # plain text first, then TLS: as many attempts as before
+
+    @pytest.mark.parametrize(
+        ("mode", "came_for", "reason"),
+        [
+            ("disable", ["login"], "Login as 'app' failed"),
+            ("require", ["ssl"], "Server refuses SSL"),
+            ("prefer", ["ssl", "login"], "Login as 'app' failed"),  # no SSL offered: it goes on in plain text
+        ],
+    )
+    def test_one_way_or_a_way_that_goes_on_has_its_one_reason(
+        self, server: ServerWithoutTls, mode: str, came_for: list[str], reason: str
+    ) -> None:
+        """Only allow tries two ways one after the other; the others answer as they did."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server, PGSSLMODE=mode)).query("SELECT 1")
+        assert reason in str(caught.value)
+        assert "None of the ways" not in str(caught.value)
+        assert server.came_for == came_for
+
+    def test_ways_that_fail_alike_are_named_once(self, server: ServerWithoutTls) -> None:
+        """A setting no encoding can send fails both ways before either reaches the host."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server, PGUSER="po\udcffter")).query("SELECT 1")
+        assert str(caught.value).startswith("PGUSER holds a broken character that no encoding can send")
+        assert server.came_for == []  # nothing reached the server
+
+    def test_a_host_that_does_not_answer_is_not_tried_over_tls_either(self, unreachable_env: dict[str, str]) -> None:
+        """The first way is the last when the host is down: it will not answer TLS either, as before."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(dict(unreachable_env, PGSSLMODE="allow")).query("SELECT 1")
+        assert caught.value.host_down is True
+        assert "Nothing accepts connections at" in str(caught.value)
+        assert "None of the ways" not in str(caught.value)
 
 
 class TestConnectFailure:

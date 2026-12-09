@@ -30,19 +30,13 @@ jobs:
           # Python: 2.9.0 is its last release for 3.9.
           - python: "3.9"
             pip-audit: "2.9.0"
-            # The holes of the 3.9 branch that have no fix on 3.9: every fixed release needs
-            # Python 3.10 (pytest 9.0.3, python-dotenv 1.2.2, requests 2.33.0, urllib3 2.7.0 and
-            # 2.8.0). Development-only packages, on a developer's machine. A new finding still
-            # fails the run: these eight are ignored by their IDs, and nothing else is.
+            # The one hole of the 3.9 branch that has no fix on 3.9: pytest 9.0.3 needs Python 3.10,
+            # and the lock holds 8.4.2 for 3.9 (PYSEC-2026-1845). Development-only, on a developer's
+            # machine. The seven ignored here until 2026-12 went with their packages: urllib3,
+            # python-dotenv and requests left uv.lock together with testcontainers. A new finding
+            # still fails the run: this one is ignored by its ID, and nothing else is.
             unfixed: >-
               --ignore-vuln PYSEC-2026-1845
-              --ignore-vuln PYSEC-2026-2270
-              --ignore-vuln PYSEC-2026-2275
-              --ignore-vuln PYSEC-2026-142
-              --ignore-vuln PYSEC-2026-141
-              --ignore-vuln PYSEC-2026-4175
-              --ignore-vuln PYSEC-2026-4176
-              --ignore-vuln PYSEC-2026-4177
           - python: "3.10"
             pip-audit: "2.10.1"
             unfixed: ""

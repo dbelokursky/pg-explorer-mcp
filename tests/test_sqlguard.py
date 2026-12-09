@@ -172,6 +172,29 @@ def test_unicode_escaped_identifiers_are_refused_since_the_check_reads_names_as_
         check_read_only(sql)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT '\ud800'",
+        "SELECT 1 -- a comment with \udcff in it\n",
+        "SELECT * FROM orders WHERE note = E'\ud83d'",
+        "/* \ud800 */ SELECT 1",
+    ],
+)
+def test_a_lone_surrogate_is_refused_before_the_driver_fails_on_it(sql: str) -> None:
+    """One half of a surrogate pair, the way a client that splits it sends it: no encoding can carry it to
+    PostgreSQL. The driver failed on it with an error nothing caught, an internal error in the answer; the
+    query log called the call a failure of the server. It is a refusal, said before anything is run."""
+    with pytest.raises(SqlRejectedError, match=r"a lone surrogate, U\+D[89A-F][0-9A-F]{2}\)") as refused:
+        check_read_only(sql)
+    assert "write the character itself" in str(refused.value)
+
+
+def test_a_whole_surrogate_pair_is_a_character_and_goes_through() -> None:
+    assert check_read_only("SELECT '😀'") == "select"
+    assert check_read_only("SELECT E'\\ud800'") == "select"  # the escape as text: the statement itself is ASCII
+
+
 def test_query_must_be_a_string() -> None:
     with pytest.raises(SqlRejectedError, match="non-empty string"):
         check_read_only(42)

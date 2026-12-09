@@ -432,6 +432,18 @@ def test_no_refusals_is_said_rather_than_shown_as_an_empty_table(
     assert run(capsys, str(path)).endswith("Refused by the SQL check (0)\n  none\n")
 
 
+def test_the_report_reaches_a_stdout_that_cannot_be_reconfigured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream with no reconfigure — a captured one, a pipe on an older Python — gets the report all the same."""
+    path = tmp_path / "queries.jsonl"
+    path.write_text(DAY_3, encoding="utf-8")
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert querylog_report.main([str(path)]) == 0
+    assert "Calls: 1  ok 1  error 0  refused 0  unavailable 0  failed 0\n" in out.getvalue()
+
+
 @pytest.mark.parametrize(
     ("argv", "complaint"),
     [

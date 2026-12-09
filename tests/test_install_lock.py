@@ -75,6 +75,20 @@ def test_export_write_holds_the_lock_from_the_reading_to_the_writing_and_a_previ
 # --- the settings of the agents and editors: written as every user's file is, under the lock -------------------
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+def test_a_writing_command_goes_on_where_the_lock_file_cannot_be_locked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
+) -> None:
+    """A FIFO named `lock` opens; whether the system locks it is its own (macOS refuses). The refusal came out of
+    the command as a raw OSError, a traceback, though the files could be written."""
+    pg_service = stands_home(monkeypatch, tmp_path, unreachable_env)
+    folder = registry_files(install.shell_env())[0].parent
+    folder.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(folder / user_files.LOCK)
+    assert install.main(["export", "pg-service", "--write", "--lang", "en"]) == 0
+    assert pg_service.exists()
+
+
 def test_two_registrations_within_a_second_keep_both_copies(
     settings_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
