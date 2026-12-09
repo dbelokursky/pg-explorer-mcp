@@ -11,6 +11,10 @@ or the owner's alone, for the files install.py keeps for itself.
 What a command reads, merges and writes is one cycle: two commands making it at once over one file
 would each write from what they read before the other wrote, and one change would be lost. So the
 commands of install.py hold, over it, the lock of exclusive(): one at a time, over processes.
+
+A command killed between stage() and place() never comes back to its waiting text, which stays next to
+the file for good. The next text staged for the same file removes such a one once it is an hour old
+(sweep): younger ones may belong to a command running at that moment, and are left alone.
 """
 
 from __future__ import annotations
@@ -39,6 +43,8 @@ _OWNER_ONLY = 0o600
 
 LOCK = "lock"  # the file a command holds while it reads, merges and writes the user's files
 LOCK_TIMEOUT_S = 10  # how long the next command waits for the one before it
+# A waiting text this old is of a command that is over: a live one places its text in a moment.
+LEFTOVER_AGE_S = 60 * 60
 
 
 class StillLockedError(Exception):
@@ -48,10 +54,12 @@ class StillLockedError(Exception):
 def stage(path: Path, text: str | bytes) -> Staged:
     """Write the new text, or bytes, next to the file the path is: readable by its owner only, flushed to disk.
 
-    The waiting file is this text's alone: a second text for the same file waits in another.
+    The waiting file is this text's alone: a second text for the same file waits in another. What a killed
+    command left waiting next to the file goes first, when it is an hour old or more (sweep).
     """
     real = path.resolve()  # a link (into a dotfiles repository, say) stays a link to the changed file
     real.parent.mkdir(parents=True, exist_ok=True)
+    sweep(real)
     try:
         descriptor, waiting = tempfile.mkstemp(prefix=f"{real.name}{NEW}", suffix=".tmp", dir=real.parent)
     except OSError as exc:
@@ -73,6 +81,38 @@ def stage(path: Path, text: str | bytes) -> Staged:
         discard([(path, real, temporary)])
         raise
     return path, real, temporary
+
+
+def sweep(real: Path) -> None:
+    """Remove the waiting texts of this file that a command killed between stage() and place() left next to it.
+
+    Such a text (SIGKILL, a crash) stayed there for good, readable by its owner only but holding the file's new
+    text, a password perhaps. Only what is named the way stage() names a waiting text of this very file is looked
+    at, and only when it is older than LEFTOVER_AGE_S: a younger one may belong to a command running at that moment
+    (3.9 next to 3.14 on one machine). Nothing else in the folder is touched, the file itself least of all. What
+    cannot be removed is left for the next time: that is not worth stopping a command for.
+    """
+    due = time.time() - LEFTOVER_AGE_S
+    with contextlib.suppress(OSError), os.scandir(real.parent) as entries:  # not even listed: nothing to remove
+        for entry in entries:
+            if not _waiting(entry.name, real.name):
+                continue
+            try:
+                stale = entry.is_file() and entry.stat().st_mtime < due
+            except OSError:  # gone since the folder was listed
+                continue
+            if stale:
+                with contextlib.suppress(OSError):
+                    Path(entry.path).unlink()
+
+
+def _waiting(name: str, target: str) -> bool:
+    """Whether `name` is that of a waiting text of `target`.
+
+    <name>.pg-explorer-mcp-new-<of its own>.tmp, and no other file of the folder.
+    """
+    head = f"{target}{NEW}"
+    return name.startswith(head) and name.endswith(".tmp") and len(name) > len(head) + len(".tmp")
 
 
 def place(staged: Staged, *, owner_only: bool = False) -> Path | None:
