@@ -673,9 +673,12 @@ python3 install.py export pg-service --write --pgpass   # and the passwords into
 | PostgreSQL extension of VS Code (Microsoft) | `vscode-pgsql` | `pgsql.connections` in the user settings; `--editor cursor` or `windsurf` for those editors | Reload the window |
 | SQLTools | `sqltools` | `sqltools.connections` in the user settings, with an empty password | Reload the window |
 
-A stand with several hosts goes to psql, DBeaver and DataGrip with all of them. pgAdmin and the PostgreSQL
-extension have one port field, so they get the list when the hosts share a port and the first host
-otherwise; SQLTools connects to one host and gets the first.
+A stand with several hosts goes to psql, DBeaver and DataGrip with all of them. In DBeaver a connection
+is connected by its host, port and database fields when they mean the same in every DBeaver — one host,
+or several on 5432 — and otherwise by URL («Connect by: URL» in its dialog), which DBeaver takes as
+written: several hosts on another port, or with a port each. pgAdmin and the PostgreSQL extension have
+one port field, so they get the list when the hosts share a port and the first host otherwise; SQLTools
+connects to one host and gets the first.
 
 An export replaces only the connections it brings, found by a stable id or by name, and keeps the
 rest: what you made in the tool, and what an earlier export brought for other stands. Each changed
