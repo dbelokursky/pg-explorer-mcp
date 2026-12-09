@@ -1,0 +1,158 @@
+"""Import of stand connections from DBeaver: the workspace, its data sources, the saved logins, the tunnels."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from pg_explorer_mcp import imports
+from pg_explorer_mcp.imports import (
+    ImportRefusedError,
+    plan,
+    read_dbeaver,
+)
+from tests.imports_helpers import PATTERN, dbeaver_workspace, postgres, ssh_tunnel
+
+
+class TestDBeaver:
+    def test_reads_postgres_connections_with_their_saved_logins(self, tmp_path: Path) -> None:
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver",
+            {
+                "pg-1": postgres("orders", "dev7-db.example", "orders", folder="Stands/dev7"),
+                "pg-2": postgres("IFT2 shop", "ift2-db.example", "shop", user="shop_ro"),
+                "my-1": {"provider": "mysql", "name": "legacy", "configuration": {"host": "x"}},
+                "pg-3": postgres("no password", "dev8-db.example", "orders"),
+            },
+            {"pg-1": {"user": "billing", "password": "s3cret"}},
+        )
+        found = {c.name: c for c in read_dbeaver(folder)}
+        assert set(found) == {"orders", "IFT2 shop", "no password"}
+        assert (found["orders"].folder, found["orders"].user, found["orders"].password) == (
+            "Stands/dev7",
+            "billing",
+            "s3cret",
+        )
+        assert (found["IFT2 shop"].user, found["IFT2 shop"].password) == (
+            "shop_ro",
+            None,
+        )  # the user is in the configuration
+        assert (found["no password"].user, found["no password"].password) == ("", None)
+
+    def test_the_url_comes_first_and_the_fields_fill_in_what_it_lacks(self, tmp_path: Path) -> None:
+        by_url = postgres("by url", "localhost", "postgres", port="5432")  # DBeaver's defaults stay in the fields
+        by_url["configuration"] = {
+            "configurationType": "URL",
+            "host": "localhost",
+            "port": "5432",
+            "database": "postgres",
+            "url": "jdbc:postgresql://dev3-db.example:6432/sales?ssl=true",
+        }
+        bare = postgres("bare", "", "sales", port="")
+        bare["configuration"] = {
+            "database": "sales",
+            "url": "jdbc:postgresql://dev4-db.example",
+        }  # no slash, no database
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": by_url, "pg-2": bare}, {})
+        found = {c.name: c for c in read_dbeaver(folder)}
+        assert (found["by url"].host, found["by url"].port, found["by url"].database) == (
+            "dev3-db.example",
+            "6432",
+            "sales",
+        )
+        assert (found["bare"].host, found["bare"].port, found["bare"].database) == ("dev4-db.example", "5432", "sales")
+
+    def test_several_hosts_come_as_dbeaver_keeps_them(self, tmp_path: Path) -> None:
+        """DBeaver writes "h1:6544,h2" with the port 6544, and the URL jdbc:postgresql://h1:6544,h2:6544/db."""
+        mixed = postgres("mixed", "h5:6544,h6:6545", "orders")
+        mixed["configuration"] = {  # a port per host and the port field empty: the URL is the hosts as written
+            "host": "h5:6544,h6:6545",
+            "port": "",
+            "database": "orders",
+            "url": "jdbc:postgresql://h5:6544,h6:6545/orders",
+        }
+        shared = postgres("shared port", "h7,h8", "orders", port="6544")  # the URL DBeaver builds: h7,h8:6544
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver",
+            {
+                "pg-1": postgres("IFT-Caldera", "h1:6544,h2", "caldera_ift1", port="6544"),
+                "pg-2": mixed,
+                "pg-3": shared,
+            },
+            {},
+        )
+        found = {c.name: c for c in read_dbeaver(folder)}
+        assert (found["IFT-Caldera"].host, found["IFT-Caldera"].port) == ("h1,h2", "6544")
+        assert found["IFT-Caldera"].address == "h1:6544,h2:6544"
+        assert (found["mixed"].host, found["mixed"].port) == ("h5,h6", "6544,6545")
+        assert (found["shared port"].host, found["shared port"].port) == ("h7,h8", "6544")
+
+    def test_a_connection_through_an_ssh_tunnel_is_left_out_naming_its_ssh_server(self, tmp_path: Path) -> None:
+        """Its host is the database's as the SSH server sees it, here the server's own localhost."""
+        tls = {"type": "CONFIG", "enabled": True, "save-password": False, "properties": {"sslMode": "require"}}
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver",
+            {
+                "pg-1": postgres("orders on dev7", "localhost", "orders", handlers={"ssh_tunnel": ssh_tunnel()}),
+                "pg-2": postgres(
+                    "crm on dev8",
+                    "dev8-db.example",
+                    "crm",
+                    handlers={"ssh_tunnel": ssh_tunnel(enabled=False), "postgre_ssl": tls},
+                ),
+            },
+            {"pg-1": {"user": "billing", "password": "s3cret"}, "pg-2": {"user": "crm", "password": "pw"}},
+        )
+        found = {c.name: c for c in read_dbeaver(folder)}
+        assert (found["orders on dev7"].tunnel, found["crm on dev8"].tunnel) == ("bastion.example:22", None)
+        result = plan(found.values(), PATTERN)
+        assert [target.name for target in result.targets] == ["dev8.crm.crm"]
+        assert result.passwords == {("dev8-db.example", "5432", "crm", "crm"): "pw"}  # none under localhost
+        assert [(c.name, reason) for c, reason in result.skipped] == [
+            ("orders on dev7", "through an SSH tunnel via bastion.example:22: pg-explorer-mcp opens no tunnels")
+        ]
+
+    def test_credentials_in_secure_storage_or_absent_leave_the_logins_empty(self, tmp_path: Path) -> None:
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": postgres("orders", "db", "orders")}, {})
+        (folder / "credentials-config.json").write_bytes(os.urandom(48))  # not our key
+        assert read_dbeaver(folder)[0].password is None
+        (folder / "credentials-config.json").unlink()
+        assert read_dbeaver(folder)[0].password is None
+
+    def test_a_missing_or_broken_data_sources_file_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ImportRefusedError, match="cannot read"):
+            read_dbeaver(tmp_path)
+        (tmp_path / "data-sources.json").write_text("{", encoding="utf-8")
+        with pytest.raises(ImportRefusedError, match="cannot read"):
+            read_dbeaver(tmp_path)
+
+    def test_the_workspace_is_found_where_this_os_keeps_it(self, tmp_path: Path) -> None:
+        assert imports.dbeaver_workspace({}, tmp_path) is None
+        folder = tmp_path / ".local" / "share" / "DBeaverData" / "workspace6" / "General" / ".dbeaver"
+        dbeaver_workspace(folder, {}, {})
+        assert imports.dbeaver_workspace({}, tmp_path) == folder
+        windows = tmp_path / "AppData" / "DBeaverData" / "workspace6" / "General" / ".dbeaver"
+        dbeaver_workspace(windows, {}, {})
+        assert imports.dbeaver_workspace({"APPDATA": str(tmp_path / "AppData")}, tmp_path) == windows
+
+
+@pytest.mark.parametrize(
+    ("handlers", "server"),
+    [
+        ({"ssh_tunnel": ssh_tunnel(port=22)}, "bastion.example:22"),
+        ({"ssh_tunnel": ssh_tunnel(port=22.0)}, "bastion.example:22"),  # once DBeaver has read the file and saved it
+        ({"ssh_tunnel": ssh_tunnel(port="2222")}, "bastion.example:2222"),
+        ({"ssh_tunnel": ssh_tunnel(port=None)}, "bastion.example"),
+        ({"ssh_tunnel": {"type": "TUNNEL", "enabled": True}}, ""),  # a tunnel that names no server
+        ({"ssh_tunnel": ssh_tunnel(enabled=False)}, None),
+        ({"postgre_ssl": {"type": "CONFIG", "enabled": True}}, None),  # TLS settings are a network handler too
+        (None, None),
+    ],
+)
+def test_dbeaver_tunnel(handlers: dict[str, object] | None, server: str | None) -> None:
+    configuration: dict[str, object] = {"host": "localhost", "port": "5432", "database": "orders"}
+    if handlers is not None:
+        configuration["handlers"] = handlers
+    assert imports.dbeaver_tunnel(configuration) == server

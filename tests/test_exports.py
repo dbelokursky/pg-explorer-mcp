@@ -16,7 +16,7 @@ import pytest
 from pg_explorer_mcp import exports, imports, user_files
 from pg_explorer_mcp.db import quote_ident
 from pg_explorer_mcp.exports import Connection, Export, ExportRefusedError
-from tests.test_imports import dbeaver_workspace, postgres
+from tests.imports_helpers import dbeaver_workspace, postgres
 
 BILLING = Connection("dev7", "orders", "billing", "dev7-db.example", 5432, "orders", "billing", None)
 SHIPPING = Connection("dev7", "orders", "shipping", "dev7-db.example", 5432, "orders", "shipping_ro", "require")

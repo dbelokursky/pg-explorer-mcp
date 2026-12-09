@@ -12,12 +12,12 @@ import pytest
 import install
 from pg_explorer_mcp import i18n, imports, passwords
 from tests.helpers import ROOT, Memory
+from tests.imports_helpers import data_source, datagrip_files, ssh_configs, ssh_properties
 from tests.install_helpers import (
     dbeaver_folder,
     read,
     use_env,
 )
-from tests.test_imports import data_source, datagrip_files, ssh_configs, ssh_properties
 
 
 def test_import_previews_and_writes_nothing(
