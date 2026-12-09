@@ -12,7 +12,15 @@ import pytest
 import install
 from pg_explorer_mcp import i18n, imports, passwords
 from tests.helpers import ROOT, Memory
-from tests.imports_helpers import data_source, datagrip_files, ssh_configs, ssh_properties
+from tests.imports_helpers import (
+    data_source,
+    datagrip_files,
+    dbeaver_workspace,
+    postgres,
+    ssh_configs,
+    ssh_properties,
+    tls_handler,
+)
 from tests.install_helpers import (
     dbeaver_folder,
     read,
@@ -201,6 +209,54 @@ def test_import_pg_service_previews_the_sections_of_the_file_and_print_shows_the
     assert '"PG_EXPLORER_MCP_STANDS": "*"' in out
     assert not (tmp_path / "stands.conf").exists()
     assert not (tmp_path / ".cursor").exists()
+
+
+def test_import_dbeaver_brings_the_tls_along_and_leaves_out_a_client_certificate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A connection that verified the certificate of the server landed in the registry with libpq's prefer, and
+    one that logs in with a client certificate came without it: the preview said nothing of either."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    monkeypatch.setattr(install, "offer_export", lambda **_kwargs: None)
+    verified = postgres(
+        "orders on dev9",
+        "dev9-db.example",
+        "orders",
+        user="billing",
+        handlers={"postgre_ssl": tls_handler({"sslMode": "verify-full", "ssl.ca.cert": "/etc/my certs/ca.pem"})},
+    )
+    certificate = postgres(
+        "crm on dev8",
+        "dev8-db.example",
+        "crm",
+        user="crm",
+        handlers={
+            "postgre_ssl": tls_handler(
+                {"sslMode": "require", "ssl.client.cert": "~/c.pem", "ssl.client.key": "~/c.key"}
+            )
+        },
+    )
+    folder = dbeaver_workspace(
+        tmp_path / ".dbeaver",
+        {"pg-1": verified, "pg-2": certificate},
+        {"pg-1": {"user": "billing", "password": "s3cret"}, "pg-2": {"user": "crm", "password": "pw"}},
+    )
+    argv = ["import", "dbeaver", "--workspace", str(folder), "--write", "--client", "qwen", "--lang", "en"]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "  [dev9.orders.billing]  dev9-db.example:5432" in out
+    reason = "  DBeaver: crm on dev8  TLS with a client certificate or key, which the registry does not carry"
+    assert reason in out
+    lines = (tmp_path / "stands.conf").read_text(encoding="utf-8").splitlines()
+    assert "sslmode=verify-full" in lines
+    assert "sslrootcert=/etc/my certs/ca.pem" in lines
+    assert "dev8" not in "\n".join(lines)
+    assert own_password_store.text.splitlines() == ["dev9-db.example:5432:orders:billing:s3cret"]  # none of crm
 
 
 def test_import_pg_service_leaves_out_what_the_registry_reads_and_names_the_file(

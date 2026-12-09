@@ -631,7 +631,9 @@ A running server notices a changed registry on its next call, so an import needs
 file that holds a `password=` line gets a warning in `status`, since a password in the registry is clear
 text. A DBeaver connection with several hosts (`h1:6544,h2` with the port 6544, as DBeaver writes it, or a
 URL `jdbc:postgresql://h1:6544,h2:6544/db`) keeps them all, and the store gets a line per host, since each
-host may be a login of its own.
+host may be a login of its own. The TLS settings of a DBeaver connection — its SSL handler, the driver
+properties or the URL — come along as `sslmode` and `sslrootcert`; a connection with a client certificate
+or key, which the registry does not carry, is left out, and the preview says so.
 
 `import datagrip` reads the global data sources of each JetBrains IDE, from its newest version, and
 DataGrip's projects in `~/DataGripProjects`; the other IDEs keep data sources in the projects of your

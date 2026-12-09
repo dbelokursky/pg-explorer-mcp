@@ -101,6 +101,11 @@ def ssh_tunnel(host: str = "bastion.example", port: object = 22, **changes: obje
     return handler
 
 
+def tls_handler(properties: dict[str, object], *, enabled: bool = True) -> dict[str, object]:
+    """DBeaver's SSL handler among the network handlers of a connection, as its SSL tab writes it."""
+    return {"type": "CONFIG", "enabled": enabled, "save-password": False, "properties": properties}
+
+
 def ssh_properties(config: str, *, enabled: bool = True, local_port: str = "") -> str:
     """ssh-properties of a data source in dataSources.local.xml the way the IDEs write it now, PyCharm 2021.2 and
     DataGrip 2025.3 alike: the SSH configuration by its id, and the local port of the tunnel when one is fixed."""

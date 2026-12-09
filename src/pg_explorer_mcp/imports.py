@@ -36,6 +36,9 @@ DEFAULT_STAND_PATTERN = r"(dev|ift)[-_ ]?\d+"  # letters, then a number, with or
 _SEPARATORS = re.compile(r"[-_ ]+")  # what a stand the pattern found loses: DEV-27 is the stand dev27
 _NAME_WORD = re.compile(r"[a-z0-9_$]+")  # the words of a connection name that may make a stand name
 _TLS = ("sslmode", "sslrootcert")  # what the registry carries of TLS: libpq and pgjdbc take these names
+DBEAVER_SSL = "postgre_ssl"  # the network handler in which DBeaver keeps the TLS of a PostgreSQL connection
+# A client certificate and its key, as DBeaver names them since its dialog of the trust store and before it.
+_CLIENT_TLS = ("ssl.client.cert", "ssl.client.key", "clientCert", "clientKey")
 
 
 class ImportRefusedError(Exception):
@@ -112,6 +115,7 @@ def read_dbeaver(folder: Path) -> list[Connection]:
         configuration = entry.get("configuration", {})
         saved = credentials.get(identifier, {}).get("#connection", {})
         host, port, database, parameters = dbeaver_address(configuration)
+        tls, left_out = dbeaver_tls(configuration, parameters)
         connections.append(
             Connection(
                 source="DBeaver",
@@ -122,8 +126,9 @@ def read_dbeaver(folder: Path) -> list[Connection]:
                 database=database,
                 user=parameters.get("user") or str(saved.get("user") or configuration.get("user") or ""),
                 password=saved.get("password") or None,
-                options={key: parameters[key] for key in _TLS if parameters.get(key)},
+                options=tls,
                 tunnel=dbeaver_tunnel(configuration),
+                left_out=left_out,
             )
         )
     return connections
@@ -200,6 +205,59 @@ def dbeaver_tunnel(configuration: Mapping[str, object]) -> str | None:
 
 def _switched_on(value: object) -> bool:
     return str(value).strip().lower() == "true"  # true in JSON, or the text of an XML element
+
+
+def _text(value: object) -> str:
+    """A setting as text, whatever its type in the file; "" when it is not there or empty."""
+    return str(value).strip() if value is not None else ""
+
+
+def dbeaver_tls(
+    configuration: Mapping[str, object], parameters: Mapping[str, str]
+) -> tuple[dict[str, str], str | None]:
+    """The TLS of a DBeaver connection as the registry carries it, and why it cannot carry the connection.
+
+    DBeaver keeps the TLS of a PostgreSQL connection in its SSL handler (handlers.postgre_ssl: sslMode,
+    ssl.ca.cert, ssl.client.cert and ssl.client.key; before its dialog of the trust store: rootCert,
+    clientCert and clientKey), among the driver properties (configuration.properties: ssl, sslmode,
+    sslrootcert) and in the URL. The driver takes the URL over the properties, and DBeaver puts the
+    properties over the handler's settings; so does this. A handler that is switched on with no mode
+    reaches the driver as ssl=true, which then verifies the certificate of the server (verify-full): the
+    registry says the same, where libpq on its own would only prefer TLS. A client certificate or key is
+    not carried by the registry: the connection is left out with the reason returned.
+    """
+    handlers = configuration.get("handlers")
+    handler = handlers.get(DBEAVER_SSL) if isinstance(handlers, dict) else None
+    handler_settings: dict[str, object] = {}
+    if isinstance(handler, dict) and _switched_on(handler.get("enabled")):
+        properties = handler.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        if any(_text(properties.get(key)) for key in _CLIENT_TLS):
+            return {}, t("import.client_certificate")
+        handler_settings = {
+            "ssl": True,  # what DBeaver passes to the driver for a handler that is switched on
+            "sslmode": properties.get("sslMode"),
+            "sslrootcert": properties.get("ssl.ca.cert") or properties.get("rootCert"),
+        }
+    driver = configuration.get("properties")
+    layers: tuple[Mapping[str, object], ...] = (
+        handler_settings,
+        driver if isinstance(driver, dict) else {},
+        parameters,
+    )
+    settings: dict[str, str] = {}
+    on: bool | None = None  # whether the driver uses TLS at all, as the last layer that says so tells it
+    for layer in layers:
+        for key in _TLS:
+            value = _text(layer.get(key))
+            if value:
+                settings[key] = value
+        if layer.get("ssl") is not None:
+            text = _text(layer["ssl"])
+            on = text.lower() == "true" or text == ""  # ssl=true, or ssl left empty, is on for the driver
+    if on and "sslmode" not in settings:
+        settings["sslmode"] = "verify-full"
+    return settings, None
 
 
 def _ssh_address(host: object, port: object) -> str:
