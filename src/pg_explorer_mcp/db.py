@@ -514,6 +514,7 @@ def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
         attempts = _ssl_attempts(settings)
     except OSError as exc:  # PGSSLROOTCERT names no file, or no certificate: nothing reached the host yet
         raise DatabaseUnavailableError(t("db.tls", where=endpoint.address, detail=exc), host_down=True) from exc
+    failures: list[DatabaseUnavailableError] = []
     for number, ssl_context in enumerate(attempts, start=1):
         try:
             conn = pg8000.native.Connection(
@@ -532,9 +533,24 @@ def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
             failure = connect_failure(exc, settings, endpoint)
             if failure is None:
                 raise
+            failures.append(failure)
             if failure.host_down or number == len(attempts):  # a host that did not answer will not answer TLS either
-                raise failure from exc
+                raise _every_attempt_failed(failures, endpoint.address) from exc
     return conn
+
+
+def _every_attempt_failed(failures: list[DatabaseUnavailableError], where: str) -> DatabaseUnavailableError:
+    """The failure of the last way tried, or one naming the reason of every way when they differ.
+
+    PGSSLMODE=allow tries the login in plain text and then over TLS. libpq prints the reason of both; the last
+    one alone came out here, and a user with a wrong password on a server without SSL was told to check
+    PGSSLMODE and PGSSLROOTCERT, and nothing of the password. Ways that fail alike are named once.
+    """
+    reasons = list(dict.fromkeys(str(failure) for failure in failures))
+    if len(reasons) == 1:
+        return failures[-1]
+    text = t("db.every_attempt_failed", where=where, failures="; ".join(reasons))
+    return DatabaseUnavailableError(text, host_down=failures[-1].host_down)
 
 
 def connect_failure(exc: Exception, settings: Settings, endpoint: Endpoint) -> DatabaseUnavailableError | None:

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import socket
 import ssl
+import struct
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -574,6 +578,132 @@ class TestSeveralHosts:
             Database({"PGUSER": "app", "PGPASSFILE": os.devnull, "PGHOST": "h1,h2"}).server_info()
         assert caught.value.host_down is True
         assert str(caught.value).count("Nothing accepts connections") == 2
+
+
+class ServerWithoutTls:
+    """A server with no SSL that refuses every password, the way one with a wrong password or pg_hba.conf does:
+    "N" to an SSLRequest, ErrorResponse 28P01 to a startup packet. It notes what each connection came for."""
+
+    SSL_REQUEST = 80877103
+
+    def __init__(self) -> None:
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(8)
+        self.port = self.server.getsockname()[1]
+        self.came_for: list[str] = []  # "ssl" or "login", per message, in the order they came
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.close()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return  # closed
+            with client:
+                self._answer(client)
+
+    def _answer(self, client: socket.socket) -> None:
+        client.settimeout(5)
+        with contextlib.suppress(OSError):
+            while head := _exactly(client, 4):
+                (length,) = struct.unpack("!i", head)
+                message = _exactly(client, length - 4)
+                if struct.unpack("!i", message[:4])[0] == self.SSL_REQUEST:
+                    self.came_for.append("ssl")
+                    client.sendall(b"N")  # no SSL here: the client goes on in plain text or gives up
+                else:
+                    self.came_for.append("login")
+                    fields = b'SFATAL\0C28P01\0Mpassword authentication failed for user "app"\0\0'
+                    client.sendall(b"E" + struct.pack("!i", len(fields) + 4) + fields)
+                    return
+
+
+def _exactly(client: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        part = client.recv(count - len(data))
+        if not part:
+            return data
+        data += part
+    return data
+
+
+class TestBothWaysOfAllow:
+    """PGSSLMODE=allow tries the login in plain text and then over TLS: when both fail, both reasons are named."""
+
+    @pytest.fixture
+    def server(self) -> Iterator[ServerWithoutTls]:
+        refusing = ServerWithoutTls()
+        yield refusing
+        refusing.close()
+
+    def env(self, server: ServerWithoutTls, **overrides: str) -> dict[str, str]:
+        return {
+            "PGUSER": "app",
+            "PGPASSWORD": "wrong-password",
+            "PGHOST": "127.0.0.1",
+            "PGPORT": str(server.port),
+            "PGDATABASE": "app",
+            "PGSSLMODE": "allow",
+            "PGPASSFILE": os.devnull,
+            **overrides,
+        }
+
+    def test_a_wrong_password_on_a_server_without_tls_names_the_password_and_the_tls(
+        self, server: ServerWithoutTls
+    ) -> None:
+        """The first way fails with the server's own reason, the second mechanically ("Server refuses SSL"). The
+        second alone came out: the user was told to check PGSSLMODE and PGSSLROOTCERT, and nothing of the password."""
+        where = f"127.0.0.1:{server.port}"
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server)).query("SELECT 1")
+        text = str(caught.value)
+        assert caught.value.host_down is False
+        assert f"None of the ways of connecting to {where} let the login in. " in text
+        refused = "Login as 'app' failed: password authentication failed for user"
+        no_tls = f"TLS with {where} failed: Server refuses SSL. Check PGSSLMODE and PGSSLROOTCERT."
+        assert refused in text  # what to fix
+        assert no_tls in text  # the way that was only tried
+        assert text.index(refused) < text.index(no_tls)  # in the order the ways were tried
+        assert "Never paste it into the chat" in text
+        assert server.came_for == ["login", "ssl"]  # plain text first, then TLS: as many attempts as before
+
+    @pytest.mark.parametrize(
+        ("mode", "came_for", "reason"),
+        [
+            ("disable", ["login"], "Login as 'app' failed"),
+            ("require", ["ssl"], "Server refuses SSL"),
+            ("prefer", ["ssl", "login"], "Login as 'app' failed"),  # no SSL offered: it goes on in plain text
+        ],
+    )
+    def test_one_way_or_a_way_that_goes_on_has_its_one_reason(
+        self, server: ServerWithoutTls, mode: str, came_for: list[str], reason: str
+    ) -> None:
+        """Only allow tries two ways one after the other; the others answer as they did."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server, PGSSLMODE=mode)).query("SELECT 1")
+        assert reason in str(caught.value)
+        assert "None of the ways" not in str(caught.value)
+        assert server.came_for == came_for
+
+    def test_ways_that_fail_alike_are_named_once(self, server: ServerWithoutTls) -> None:
+        """A setting no encoding can send fails both ways before either reaches the host."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(self.env(server, PGUSER="po\udcffter")).query("SELECT 1")
+        assert str(caught.value).startswith("PGUSER holds a broken character that no encoding can send")
+        assert server.came_for == []  # nothing reached the server
+
+    def test_a_host_that_does_not_answer_is_not_tried_over_tls_either(self, unreachable_env: dict[str, str]) -> None:
+        """The first way is the last when the host is down: it will not answer TLS either, as before."""
+        with pytest.raises(DatabaseUnavailableError) as caught:
+            Database(dict(unreachable_env, PGSSLMODE="allow")).query("SELECT 1")
+        assert caught.value.host_down is True
+        assert "Nothing accepts connections at" in str(caught.value)
+        assert "None of the ways" not in str(caught.value)
 
 
 class TestConnectFailure:
