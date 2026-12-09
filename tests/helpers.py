@@ -9,8 +9,9 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
+from pg_explorer_mcp.protocol import PARSE_ERROR, UNENCODABLE_REPLY
 from pg_explorer_mcp.stands import Registry, load_registry
 from pg_explorer_mcp.tools import Tool
 
@@ -34,7 +35,15 @@ def run_stdio_session(
     messages: list[dict[str, Any]], env: Mapping[str, str], timeout: float = 30
 ) -> tuple[list[bytes], subprocess.CompletedProcess[bytes]]:
     """Send every message to a fresh `python -I run.py`, close stdin and return its stdout lines."""
-    payload = b"".join(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n" for message in messages)
+    lines = [json.dumps(message, ensure_ascii=False).encode("utf-8") for message in messages]
+    return run_stdio_lines(lines, env, timeout)
+
+
+def run_stdio_lines(
+    lines: list[bytes], env: Mapping[str, str], timeout: float = 30
+) -> tuple[list[bytes], subprocess.CompletedProcess[bytes]]:
+    """Send these very lines, as they are, to a fresh `python -I run.py`; its stdout lines and the process."""
+    payload = b"".join(line + b"\n" for line in lines)
     proc = subprocess.run(
         [sys.executable, "-I", str(RUN_PY)],
         input=payload,
@@ -44,6 +53,71 @@ def run_stdio_session(
         check=False,
     )
     return [line for line in proc.stdout.split(b"\n") if line.strip()], proc
+
+
+def nested_json(depth: int, kind: str = "list") -> bytes:
+    """A JSON value nested this deep: [[…]], or {"a": {"a": …}} with "dict".
+
+    What tells where json's own limits are: the decoder goes deeper than the encoder — by one level on 3.9; on
+    3.14 by one level for lists and by tens of thousands for dicts, as wide as the platform's stack allows.
+    """
+    if kind == "list":
+        return b"[" * depth + b"]" * depth
+    return b'{"a":' * depth + b"0" + b"}" * depth
+
+
+def request_with_id(nested: bytes) -> bytes:
+    """A ping whose id is this JSON value: the reply has to carry the id back."""
+    return b'{"jsonrpc":"2.0","id":' + nested + b',"method":"ping"}'
+
+
+def echoed(nested: bytes) -> bytes:
+    """The reply that carries this id back, as the server writes it."""
+    return b'{"jsonrpc":"2.0","id":' + nested + b',"result":{}}'
+
+
+BACK, ONE_LINE, REFUSED = 0, 1, 2  # how a deep id was answered: echoed, the line that always encodes, a parse error
+
+
+def how_answered(reply: bytes, echo: bytes) -> int:
+    """One of BACK, ONE_LINE and REFUSED, read from the bytes.
+
+    A reply nested a thousand levels deep is over the decoder's limit of the test's own frames as easily as
+    over the server's, so it is never parsed here; only the short parse-error line is."""
+    if reply == echo:
+        return BACK
+    if reply == UNENCODABLE_REPLY:
+        return ONE_LINE
+    assert strict_json(reply)["error"]["code"] == PARSE_ERROR
+    return REFUSED
+
+
+def least_depth_that(still_holds: Callable[[int], bool]) -> int:
+    """The least nesting depth from which still_holds(depth) is false: found by doubling, then by halving.
+
+    json's limits move with the Python (about a thousand on 3.9, from 58 000 upwards on 3.14), with the
+    platform's stack and, on 3.9, with the frames already on it: a test asks through the very call chain it is
+    about to exercise.
+    """
+    low, high = 1, 64
+    while still_holds(high):
+        low, high = high, high * 2
+    while high - low > 1:
+        middle = (low + high) // 2
+        if still_holds(middle):
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def _not_json(name: str) -> NoReturn:
+    raise ValueError(f"{name} is not JSON")
+
+
+def strict_json(line: bytes) -> Any:
+    """json.loads the way a strict client reads an answer: NaN and Infinity are refused, they are not JSON."""
+    return json.loads(line, parse_constant=_not_json)
 
 
 def unreachable_database_env() -> dict[str, str]:
