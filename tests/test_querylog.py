@@ -187,7 +187,7 @@ class TestWhatTheLogCannotHold:
         assert with_log[0]["result"]["isError"] is True
         logged_lines = entries(log_file)
         assert [(line["tool"], line["outcome"]) for line in logged_lines] == [
-            ("run_select", "unavailable"),
+            ("run_select", "refused"),  # by the SQL check, which refuses a lone surrogate before anything runs
             ("status", "ok"),
         ]
         assert logged_lines[0]["arguments"] == {"query": query}

@@ -181,6 +181,33 @@ def test_scram_login_without_a_password_gets_the_hint_of_the_command(monkeypatch
     assert "Set the password with" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PGUSER", "po\udcffter"),
+        ("PGDATABASE", "ba\udcffse"),
+        ("PGPASSWORD", "pa\udcffs"),
+        ("PGHOST", "ho\udcffst"),
+    ],
+)
+def test_a_setting_no_encoding_can_send_names_the_setting_and_the_host_is_not_down(
+    unreachable_env: dict[str, str], variable: str, value: str
+) -> None:
+    """os.environ may hold a byte that is no UTF-8 as a lone surrogate. The driver failed on it with a UnicodeError
+    that nothing caught: an internal error with a traceback. Nothing reached the host: it is not down."""
+    database = Database(dict(unreachable_env, **{variable: value}))
+    with pytest.raises(DatabaseUnavailableError) as caught:
+        database.query("SELECT 1")
+    assert f"{variable} holds a broken character that no encoding can send" in str(caught.value)
+    assert "\udcff" not in str(caught.value)  # the value itself is never said: a password may be the one
+    assert caught.value.host_down is False
+
+
+def test_a_text_the_driver_refused_that_is_no_setting_of_ours_names_the_candidates() -> None:
+    refused = UnicodeEncodeError("utf-8", "something else", 0, 1, "surrogates not allowed")
+    assert "PGUSER, PGDATABASE or PGPASSWORD holds a broken character" in explain(refused, settings())
+
+
 class FakeConnection:
     """What db.py asks of a pg8000 connection once it is open, recording every statement it is sent."""
 
@@ -240,6 +267,26 @@ class FailingSetup(FakeConnection):
             raise pg8000.exceptions.InterfaceError("network error")
 
 
+class RefusingWhatCannotBeEncoded(FakeConnection):
+    """The driver's own refusal: a statement UTF-8 cannot carry fails before anything goes out (core.send_PARSE);
+    counts its close."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = 0
+
+    def execute_unnamed(self, sql: str) -> SimpleNamespace:
+        sql.encode("utf-8")
+        return super().execute_unnamed(sql)
+
+    def execute_simple(self, sql: str) -> SimpleNamespace:
+        sql.encode("utf-8")  # as send_QUERY: the text is encoded before anything goes out
+        return super().execute_simple(sql)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 class Dropping(FakeConnection):
     """A session that drops, as the driver reports it, at the first statement of its transaction; counts its close."""
 
@@ -297,6 +344,17 @@ class TestSessionSetup:
         assert caught.value.__cause__ is failure
         assert caught.value.host_down is down
 
+    def test_a_search_path_no_encoding_can_send_does_not_set_the_session_up(self) -> None:
+        """The schema the session was to look in first is a setting of the server's own; a lone surrogate in it
+        failed in the driver past every handler of the setup."""
+        path = "sche\udcffma"
+        conn = FailingSetup(UnicodeEncodeError("utf-8", path, 4, 5, "surrogates not allowed"))
+        env = {"PGUSER": "app", "PGPASSFILE": os.devnull, "PG_EXPLORER_MCP_SEARCH_PATH": path}
+        with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session") as caught:
+            db._prepared(conn, Settings.from_env(env))
+        assert conn.closed == 1
+        assert caught.value.host_down is False
+
 
 class TestEveryCallIsOneTransaction:
     """A pooler in transaction mode may serve each transaction from another session, or reset the session
@@ -325,6 +383,50 @@ class TestEveryCallIsOneTransaction:
             "SELECT :x",
             "ROLLBACK",
         ]
+
+    def test_a_statement_no_encoding_can_send_fails_as_a_statement_and_keeps_the_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A lone surrogate in a name a tool puts into its SQL (sample_rows, describe_table): the driver raised
+        UnicodeEncodeError, which nothing caught — an internal error with a traceback, "failed" in the query log,
+        and a session left in the server's debt: with a parameter, Parse and Describe had gone out already, and
+        the next statement read their answers instead of its own."""
+        refusing = RefusingWhatCannotBeEncoded()
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: refusing)
+        database = Database({"PGUSER": "app", "PGPASSFILE": os.devnull})
+        with pytest.raises(QueryFailedError, match="PostgreSQL cannot receive the request") as caught:
+            database.query("SELECT '\ud800'")
+        assert isinstance(caught.value.__cause__, UnicodeEncodeError)
+        assert refusing.closed == 1  # closed, not rolled back: its ROLLBACK would have read the wrong messages
+        assert database.query("SELECT 1") == [[1]]  # on a session opened anew
+        assert refusing.closed == 1
+        assert [statement for statement in refusing.statements if statement.startswith(("SELECT", "ROLLBACK"))] == [
+            "SELECT 1",
+            "ROLLBACK",
+        ]
+
+    def test_a_begin_over_a_search_path_no_encoding_can_send_is_the_statements_own_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The schema to look in first is the server's own setting, and it goes into BEGIN. The session setup
+        refuses one no encoding can send already; a session that is open when the settings are read again (status
+        does that) meets it in BEGIN, where the driver fails the same way, before anything is sent: the statement's
+        own error, and the session is kept."""
+        refusing = RefusingWhatCannotBeEncoded()
+        monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: refusing)
+        env = {"PGUSER": "app", "PGPASSFILE": os.devnull}
+        database = Database(env)
+        assert database.query("SELECT 1") == [[1]]  # the session is open, over a search_path that encodes
+        sent = len(refusing.statements)
+        database.settings = Settings.from_env({**env, "PG_EXPLORER_MCP_SEARCH_PATH": "sche\udcffma"})  # as reread()
+        with pytest.raises(QueryFailedError, match="PostgreSQL cannot receive the request") as caught:
+            database.query("SELECT 1")
+        assert isinstance(caught.value.__cause__, UnicodeEncodeError)
+        assert refusing.statements[sent:] == []  # BEGIN itself never went out
+        assert refusing.closed == 0
+        database.settings = Settings.from_env(env)
+        assert database.query("SELECT 1") == [[1]]  # on the same session
+        assert refusing.closed == 0
 
     def test_a_statement_without_parameters_is_unnamed_too_and_rolled_back_on_failure(
         self, connection: FakeConnection, monkeypatch: pytest.MonkeyPatch

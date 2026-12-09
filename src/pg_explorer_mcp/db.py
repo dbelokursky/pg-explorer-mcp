@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 import pg8000.exceptions
 import pg8000.native
@@ -364,9 +364,10 @@ class Database:
 
         One skeleton for query and _read: the session for one transaction (_turn), BEGIN with the limits
         of the call and ROLLBACK whatever happened in between, and what a failure means. A statement the
-        server rejects is QueryFailedError. A connection that drops is closed and the statement runs once
-        more on a new session, as a pooler may have taken the old one between two calls; a second drop
-        is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
+        server rejects is QueryFailedError, and so is a statement the driver could not encode in UTF-8: that
+        session is closed, not rolled back (see below). A connection that drops is closed and the statement
+        runs once more on a new session, as a pooler may have taken the old one between two calls; a second
+        drop is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
         the attempts: its failures are already DatabaseUnavailableError, with every host that was tried.
         """
         with self._turn():
@@ -376,10 +377,21 @@ class Database:
                     conn.execute_simple(transaction_start(self.settings))
                     try:
                         return body(conn)
+                    except UnicodeEncodeError as exc:
+                        # A lone surrogate in a name or a value of the statement. Not all of it stayed in: with a
+                        # parameter the driver sends Parse and Describe before it fails on the value, and the
+                        # server's answers to those wait in the socket for the next statement, which then reads
+                        # the messages of the last (rows without columns, an exception in the driver). Such a
+                        # session is closed here, never rolled back; the next call opens a new one.
+                        self.close()
+                        _unencodable(exc)
                     finally:
-                        conn.execute_simple("ROLLBACK")
+                        if self._conn is conn:  # else the handler above closed it: there is nothing to roll back
+                            conn.execute_simple("ROLLBACK")
                 except pg8000.exceptions.DatabaseError as exc:
                     raise _query_failed(exc) from exc
+                except UnicodeEncodeError as exc:
+                    _unencodable(exc)  # BEGIN itself, over a search_path no encoding can send: nothing went out
                 except (pg8000.exceptions.InterfaceError, OSError) as exc:
                     self.close()
                     if attempt == 2:
@@ -516,7 +528,7 @@ def _open(settings: Settings, endpoint: Endpoint) -> pg8000.native.Connection:
                 application_name="pg-explorer-mcp",
             )
             break
-        except (pg8000.exceptions.Error, OSError, AttributeError) as exc:
+        except (pg8000.exceptions.Error, OSError, AttributeError, UnicodeError) as exc:
             failure = connect_failure(exc, settings, endpoint)
             if failure is None:
                 raise
@@ -532,8 +544,10 @@ def connect_failure(exc: Exception, settings: Settings, endpoint: Endpoint) -> D
     socket errors but not those of its TLS request, reports "network error" when the server closes the
     connection before the login is through, passes the server's fields as a dict in args[0], and fails a
     SCRAM login without a password on None.decode() — an AttributeError — instead of saying so, as it
-    does for cleartext and MD5. None when the AttributeError is the driver's own bug and no failure of
-    the connection: a password was set, and the caller lets it through.
+    does for cleartext and MD5. A setting the driver cannot encode in UTF-8 (a lone surrogate in PGUSER,
+    PGDATABASE or PGPASSWORD) or the DNS cannot resolve (in PGHOST) is a UnicodeError, raised before the
+    host was reached: it names the variable, and the host is not down. None when the AttributeError is
+    the driver's own bug and no failure of the connection: a password was set, and the caller lets it through.
     """
     if isinstance(exc, AttributeError):
         if endpoint.password is not None:
@@ -558,9 +572,10 @@ def _prepared(conn: pg8000.native.Connection, settings: Settings) -> pg8000.nati
         conn.run(f"SET statement_timeout = {int(settings.statement_timeout_ms)}")
         if settings.search_path:
             conn.run(f"SET search_path = {quote_ident(settings.search_path)}, public")
-    except (pg8000.exceptions.Error, OSError) as exc:
+    except (pg8000.exceptions.Error, OSError, UnicodeEncodeError) as exc:
         # The first read of an answer is outside pg8000's own try (core._read): a socket that times out or
-        # drops there raises its OSError itself. The session is gone either way, and closing it may fail too.
+        # drops there raises its OSError itself; a search_path no encoding can send fails in the driver before
+        # anything goes out. The session is gone either way, and closing it may fail too.
         with contextlib.suppress(Exception):
             conn.close()
         raise DatabaseUnavailableError(t("db.session_setup", error=exc), host_down=_host_down(exc)) from exc
@@ -705,6 +720,11 @@ def _error_fields(exc: Exception) -> dict[str, str]:
     return exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
 
 
+def _unencodable(exc: UnicodeEncodeError) -> NoReturn:
+    """A statement the driver could not encode in UTF-8: one the server never saw whole."""
+    raise QueryFailedError(t("db.unencodable_statement")) from exc
+
+
 def _query_failed(exc: Exception) -> QueryFailedError:
     fields = _error_fields(exc)
     return QueryFailedError(_server_message(exc), code=fields.get("C"), server_message=fields.get("M"))
@@ -726,6 +746,8 @@ def _explain_connect_failure(exc: Exception, settings: Settings, endpoint: Endpo
     code = fields.get("C")
     detail = fields.get("M") or str(exc)
     where = endpoint.address
+    if isinstance(cause, UnicodeError):
+        return t("db.unencodable_setting", name=_unencodable_setting(cause, settings, endpoint))
     if isinstance(cause, (ConnectionRefusedError, FileNotFoundError)):
         return t("db.refused", where=where)
     if isinstance(cause, socket.gaierror):
@@ -745,6 +767,28 @@ def _explain_connect_failure(exc: Exception, settings: Settings, endpoint: Endpo
     if isinstance(cause, ssl.SSLError) or "SSL" in detail:
         return t("db.tls", where=where, detail=cause or detail)
     return t("db.cannot_connect", target=settings.describe(), detail=detail)
+
+
+def _unencodable_setting(exc: UnicodeError, settings: Settings, endpoint: Endpoint) -> str:
+    """The variable whose value no encoding can send to the server, by the text the codec refused.
+
+    The user, the database and the password are encoded by the driver itself, which names what it refused. A host
+    the DNS cannot take fails inside its codec, which names nothing: a bare UnicodeError is PGHOST, where the
+    name of the host is the only text the connection has not encoded yet.
+    """
+    failed = getattr(exc, "object", None)
+    if failed is None:
+        return "PGHOST"
+    # In this order: the database is the user's name unless PGDATABASE names another, and then it is PGUSER's.
+    for name, value in (
+        ("PGUSER", settings.user),
+        ("PGDATABASE", settings.database),
+        ("PGPASSWORD", endpoint.password),
+        ("PGHOST", endpoint.host),
+    ):
+        if value == failed:
+            return name
+    return "PGUSER, PGDATABASE or PGPASSWORD"
 
 
 def _password_hint(settings: Settings, detail: str) -> str:

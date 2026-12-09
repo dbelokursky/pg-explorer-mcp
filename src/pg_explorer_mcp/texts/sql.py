@@ -42,6 +42,11 @@ EN: dict[str, str] = {
     "sql.unicode_identifier": (
         'Identifiers written as U&"..." are not allowed: write the name as it is, in double quotes if it needs them.'
     ),
+    "sql.unencodable": (
+        "The query holds a broken character that no encoding can send to PostgreSQL (a lone surrogate, "
+        "{character}). A client that split a surrogate pair sent one half of it: write the character itself, "
+        "or remove it."
+    ),
     "sql.word.insert": "INSERT changes data",
     "sql.word.update": "UPDATE changes data, and FOR UPDATE locks rows",
     "sql.word.delete": "DELETE changes data",
@@ -111,6 +116,11 @@ RU: dict[str, str] = {
     "sql.unterminated_quote": "Кавычка {quote} не закрыта.",
     "sql.unicode_identifier": (
         'Идентификаторы в записи U&"..." запрещены: напишите имя как есть, при необходимости в двойных кавычках.'
+    ),
+    "sql.unencodable": (
+        "В запросе повреждённый символ, который ни одна кодировка не отправит PostgreSQL (одиночный суррогат, "
+        "{character}). Клиент, разделивший суррогатную пару, прислал одну его половину: напишите сам символ "
+        "или уберите его."
     ),
     "sql.word.insert": "INSERT меняет данные",
     "sql.word.update": "UPDATE меняет данные, а FOR UPDATE блокирует строки",

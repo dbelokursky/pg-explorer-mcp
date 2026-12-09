@@ -108,6 +108,11 @@ class TestConnectionHints:
             pytest.skip("the server trusts these connections, passwords are not checked")
         assert "Set the password with" in status_with(**env)
 
+    def test_a_setting_no_encoding_can_send_names_the_setting(self) -> None:
+        text = status_with(PGUSER="pos\udcffter")
+        # The target line shows the settings as they are; the reason names the variable and not the character.
+        assert "PGUSER holds a broken character that no encoding can send to the server (a lone surrogate)." in text
+
     def test_tls_required_but_not_offered(self) -> None:
         if connects(PGSSLMODE="require"):
             pytest.skip("the server offers TLS")

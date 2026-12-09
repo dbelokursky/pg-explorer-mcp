@@ -98,6 +98,9 @@ def check_read_only(sql: object) -> str:
     """Return the statement's first keyword, or raise SqlRejectedError with the reason."""
     if not isinstance(sql, str) or not sql.strip():
         raise SqlRejectedError(t("sql.empty"))
+    broken = _unencodable(sql)
+    if broken is not None:
+        raise SqlRejectedError(t("sql.unencodable", character=f"U+{ord(broken):04X}"))
     tokens = tokenize(sql)
     if tokens and tokens[-1] == Token("punct", ";"):
         tokens = tokens[:-1]
@@ -130,6 +133,19 @@ def check_read_only(sql: object) -> str:
         if token.kind == "quoted" and tokens[index + 1] == Token("punct", "("):
             _check_function(token.text)
     return first.text
+
+
+def _unencodable(sql: str) -> str | None:
+    """The first character of the statement that UTF-8 cannot carry, or None: a lone surrogate, one half of a pair.
+
+    The driver encodes the statement in UTF-8 and fails on it before anything reaches PostgreSQL, with an error
+    that is no refusal. So it is looked for in the whole text, a comment or a literal included: none of it can go.
+    """
+    try:
+        sql.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        return str(exc.object[exc.start : exc.end])
+    return None
 
 
 def forbidden_function(name: str) -> str | None:
