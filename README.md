@@ -948,7 +948,8 @@ Every tool call adds one JSON line. These two are real, from the demo database:
 The file is created readable by its owner only, since literals in SQL may carry personal data, and a
 symlink in its place is refused. It is opened anew for every line, so several agent sessions can share
 it and `logrotate` can move it away. If the file cannot be written, tool calls keep working and
-`status` says why.
+`status` says why. A file that existed before keeps its permissions: when other users can read it,
+`status` warns and names the `chmod 600`, and the server itself changes nothing on the file.
 
 To sum the log up for whoever looks after the group, run `scripts/querylog_report.py` with the files,
 rotated `.1` and `.gz` ones too, and, if needed, a UTC window of `--since` and `--until` (a date or a
@@ -1091,6 +1092,7 @@ says what is wrong.
 | An answer ends with "… answer cut to" | the answer budget kicked in | narrow the question, or raise `PG_EXPLORER_MCP_MAX_RESPONSE_CHARS` with the model's context in mind |
 | `python3` not found | Python is missing or has another name | `python --version`, on Windows `py -3 --version`; install Python 3.9+ |
 | "query log: …, not written: …" | the folder does not exist, no permission, a relative path, or a symlink in place of the file | fix `PG_EXPLORER_MCP_QUERY_LOG` |
+| "warning: the query log … is readable by other users: chmod 600 …" | the file existed before with permissions for the group or for others; SQL literals are written to it | `chmod 600` the file the warning names |
 | "No stand … in the registry" | a typo, or the stand is missing from the registry or from `PG_EXPLORER_MCP_STANDS` | `status` lists the stands; check the registry |
 | "PG_EXPLORER_MCP_STANDS is set, but no stands were found" | no registry file, or its sections are not named `stand.database.schema` | check the files the warning names |
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 EN: dict[str, str] = {
     "querylog.relative": "the path must be absolute",
+    "querylog.readable_by_others": "the query log {path} is readable by other users: chmod 600 {path}",
     "rows.count.one": "({count} row)",
     "rows.count.other": "({count} rows)",
     "rows.more.one": "({count} row shown, there are more: narrow the query with WHERE, ORDER BY or LIMIT)",
@@ -78,6 +79,7 @@ EN: dict[str, str] = {
 
 RU: dict[str, str] = {
     "querylog.relative": "путь должен быть абсолютным",
+    "querylog.readable_by_others": "журнал запросов {path} могут читать и другие пользователи: chmod 600 {path}",
     "rows.count.one": "({count} строка)",
     "rows.count.few": "({count} строки)",
     "rows.count.many": "({count} строк)",

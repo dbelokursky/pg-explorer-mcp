@@ -8,11 +8,13 @@ never written.
 
 The file lives on the user's machine: it is a journal of what the agent did, not a
 tamper-proof audit, which belongs on the database server (ADR 0005). Writing it never
-breaks a tool call; status reports a file that cannot be written.
+breaks a tool call; status reports a file that cannot be written, and warns of one that
+other users can read.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import errno
 import getpass
@@ -21,6 +23,8 @@ import logging
 import math
 import os
 import platform
+import stat
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -104,6 +108,24 @@ class QueryLog:
         if self.problem:
             return t("status.query_log_problem", path=self.path, problem=self.problem)
         return t("status.query_log", path=self.path)
+
+    def warnings(self) -> list[str]:
+        """What status warns of about the log: that other users can read its file, looked at as the file is now.
+
+        Only a new file is made readable by its owner alone (_FILE_MODE). One that existed before keeps its
+        permissions and receives the lines all the same — SQL literals may be personal data (ADR 0005) — and
+        status used to say nothing. The file is the user's: the server changes nothing on it, and the warning
+        names the chmod. A file that is not there (none is written yet, or logrotate moved it away) has nothing
+        to warn about; a link in its place is a problem already (describe). Windows has no mode bits, so there is
+        no warning there; neither is a mode the system will not tell.
+        """
+        if self._target is None or sys.platform == "win32":
+            return []
+        with contextlib.suppress(OSError):
+            mode = Path(self._target).lstat().st_mode
+            if stat.S_ISREG(mode) and stat.S_IMODE(mode) & 0o077:
+                return [t("querylog.readable_by_others", path=self.path)]
+        return []
 
     def start(self) -> Mark:
         """The moment before a tool runs, to count its statements and rows after."""

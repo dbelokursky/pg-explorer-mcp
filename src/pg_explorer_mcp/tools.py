@@ -744,11 +744,12 @@ def ready(status: str) -> bool:
 def status_frame(server: Server, *, lead: Sequence[str], about: Sequence[str], complained: Sequence[str]) -> list[str]:
     """The frame of both statuses: the head, what is asked about (lead), the passwords (about), the tail, the warnings.
 
-    Each complaint becomes a warning line; the glossary's and the saved queries' own warnings join them there.
-    Their files are re-read before the tail counts them, so the count and the warnings speak of one state of
-    the files: status used to count the entries read at start-up and warn about a line of the file as it was now.
+    Each complaint becomes a warning line; the query log's, the glossary's and the saved queries' own warnings
+    join them there. Their files are re-read before the tail counts them, so the count and the warnings speak of
+    one state of the files: status used to count the entries read at start-up and warn about a line of the file
+    as it was now.
     """
-    complained = (*complained, *server.catalog_warnings())
+    complained = (*complained, *server.query_log.warnings(), *server.catalog_warnings())
     return [
         *status_head(server),
         *lead,

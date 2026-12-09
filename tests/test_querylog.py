@@ -110,8 +110,56 @@ def test_lines_are_appended_to_what_is_already_there(unreachable_env: dict[str, 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_a_new_file_is_readable_by_its_owner_only(unreachable_env: dict[str, str], log_file: Path) -> None:
     db = Database(unreachable_env)
-    tools_with(QueryLog(str(log_file), db), db)["status"].call({})
+    status = tools_with(QueryLog(str(log_file), db), db)["status"]
+    assert "readable by other users" not in status.call({})  # no file yet: nothing to warn about
     assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+    assert "readable by other users" not in status.call({})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+@pytest.mark.parametrize(
+    ("mode", "open_to"), [(0o600, ""), (0o640, "the group"), (0o604, "others"), (0o644, "the group and others")]
+)
+def test_a_file_that_existed_before_keeps_its_mode_and_status_warns_when_others_can_read_it(
+    unreachable_env: dict[str, str], log_file: Path, mode: int, open_to: str
+) -> None:
+    """Only a new file is made readable by its owner alone (ADR 0005). One that existed before keeps its permissions
+    and receives SQL literals all the same, and status said nothing. The file is the user's: the server changes nothing
+    on it and says so in a warning; the user's chmod 600, and the warning is gone without a restart."""
+    log_file.write_text("", encoding="utf-8")
+    log_file.chmod(mode)
+    db = Database(unreachable_env)
+    status = tools_with(QueryLog(str(log_file), db), db)["status"]
+    warning = f"warning: the query log {log_file} is readable by other users: chmod 600 {log_file}"
+    assert (warning in status.call({}).splitlines()) is (open_to != "")  # the first status says it already
+    assert stat.S_IMODE(log_file.stat().st_mode) == mode  # nothing was changed on the file
+    assert [line["tool"] for line in entries(log_file)] == ["status"]  # and the line went in as before
+    log_file.chmod(0o600)
+    assert warning not in status.call({}).splitlines()
+
+
+def test_a_file_that_is_not_there_has_nothing_to_warn_about(unreachable_env: dict[str, str], tmp_path: Path) -> None:
+    """No line is written yet, or logrotate moved the file away: the next file is created readable by its owner
+    alone. Here the folder is missing altogether: the log's problem is said, and nothing of a mode."""
+    target = tmp_path / "missing" / "queries.jsonl"
+    db = Database(unreachable_env)
+    status = tools_with(QueryLog(str(target), db), db)["status"]
+    status.call({})  # this call's own line is the first that cannot be written
+    text = status.call({})
+    assert f"query log: {target}, not written: " in text
+    assert "readable by other users" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+@pytest.mark.usefixtures("russian")
+def test_status_warns_in_russian_of_a_log_other_users_can_read(unreachable_env: dict[str, str], tmp_path: Path) -> None:
+    log_file = tmp_path / "queries.jsonl"
+    log_file.write_text("", encoding="utf-8")
+    log_file.chmod(0o644)
+    db = Database(unreachable_env)
+    status = tools_with(QueryLog(str(log_file), db), db)["status"]
+    warned = f"предупреждение: журнал запросов {log_file} могут читать и другие пользователи: chmod 600 {log_file}"
+    assert warned in status.call({}).splitlines()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks and O_NOFOLLOW")
@@ -124,6 +172,7 @@ def test_a_symlink_in_place_of_the_file_is_refused(unreachable_env: dict[str, st
     status = tools_with(QueryLog(str(link), db), db)["status"]
     status.call({})
     assert f"query log: {link}, not written: " in status.call({})
+    assert "readable by other users" not in status.call({})  # a link in its place is a problem already
     assert victim.read_text(encoding="utf-8") == "untouched\n"
 
 
