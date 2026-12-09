@@ -13,7 +13,7 @@ import pytest
 import install
 from pg_explorer_mcp.stands import registry_files
 from tests.helpers import ROOT
-from tests.test_imports import dbeaver_workspace, postgres
+from tests.imports_helpers import dbeaver_workspace, postgres
 
 ENTRY = {"command": "/usr/bin/python3", "args": ["-I", "/opt/pg-explorer-mcp/run.py"]}
 
