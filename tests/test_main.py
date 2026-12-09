@@ -36,6 +36,7 @@ from tests.helpers import (
     rpc,
     run_stdio_lines,
     sections,
+    sized_ping,
     write,
 )
 
@@ -279,10 +280,14 @@ def test_a_new_setting_name_wins_over_its_old_twin(unreachable_env: dict[str, st
 
 
 class Flood:
-    """What a client sends, counting the longest line read back: one far past the limit, then a request."""
+    """What a client sends, counting the longest line read back.
 
-    def __init__(self, request: bytes) -> None:
-        self.sent = io.BytesIO(b"x" * (MAX_MESSAGE_BYTES + 50_000) + b"\n" + request + b"\n")
+    One long line (far past the limit unless one is given), then a request.
+    """
+
+    def __init__(self, request: bytes, first: bytes | None = None) -> None:
+        opening = first if first is not None else b"x" * (MAX_MESSAGE_BYTES + 50_000)
+        self.sent = io.BytesIO(opening + b"\n" + request + b"\n")
         self.longest = 0
 
     def readline(self, size: int = -1) -> bytes:
@@ -300,3 +305,42 @@ def test_a_line_past_the_limit_is_never_read_whole(unreachable_env: dict[str, st
     too_long, status = (json.loads(line) for line in stdout.getvalue().splitlines())
     assert "exceeds" in too_long["error"]["message"]
     assert "database: unavailable" in status["result"]["content"][0]["text"]
+
+
+def test_a_message_of_exactly_the_limit_is_answered_through_the_transport(unreachable_env: dict[str, str]) -> None:
+    """The transport reads a line up to MAX_MESSAGE_BYTES and one byte more, and hands it over with its newline: a
+    message of exactly the limit arrived as one byte more than the limit, and handle_line refused it as exceeding it.
+    The limit is on the message: through main() the limit is answered, one byte more is the parse error, and the
+    request after it is answered as usual."""
+    lines = [
+        sized_ping(MAX_MESSAGE_BYTES - 1),
+        sized_ping(MAX_MESSAGE_BYTES),
+        sized_ping(MAX_MESSAGE_BYTES + 1),
+        json.dumps(rpc(1, "tools/list")).encode(),
+    ]
+    replies = main_answers(unreachable_env, lines)
+    assert replies[:2] == [b'{"jsonrpc":"2.0","id":1,"result":{}}'] * 2
+    assert "exceeds" in json.loads(replies[2])["error"]["message"]
+    assert "tools" in json.loads(replies[3])["result"]
+
+
+def test_a_message_of_exactly_the_limit_costs_no_byte_more_of_memory(unreachable_env: dict[str, str]) -> None:
+    """Taking the message of exactly the limit costs nothing in memory: its line and its newline are read by the same
+    readline of MAX_MESSAGE_BYTES and one byte more, and nothing is read past the newline."""
+    flood = Flood(json.dumps(rpc(1, "tools/list")).encode(), first=sized_ping(MAX_MESSAGE_BYTES))
+    stdout = io.BytesIO()
+    assert entry.main(cast(BinaryIO, flood), stdout, env=unreachable_env) == 0
+    assert flood.longest == MAX_MESSAGE_BYTES + 1
+    answered, listed = (json.loads(line) for line in stdout.getvalue().splitlines())
+    assert answered == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert "tools" in listed["result"]
+
+
+def test_a_carriage_return_before_the_newline_is_a_byte_of_the_message(unreachable_env: dict[str, str]) -> None:
+    """A line ended by CRLF: the newline is not counted, the carriage return before it is — it is not what ends the
+    line. Through the transport a CRLF client has one byte less than one ending lines with LF, and a message of
+    exactly the limit is still refused, as it was."""
+    lines = [sized_ping(MAX_MESSAGE_BYTES - 1) + b"\r", sized_ping(MAX_MESSAGE_BYTES) + b"\r"]
+    answered, refused = main_answers(unreachable_env, lines)
+    assert answered == b'{"jsonrpc":"2.0","id":1,"result":{}}'
+    assert "exceeds" in json.loads(refused)["error"]["message"]

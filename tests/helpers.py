@@ -71,6 +71,12 @@ def request_with_id(nested: bytes) -> bytes:
     return b'{"jsonrpc":"2.0","id":' + nested + b',"method":"ping"}'
 
 
+def sized_ping(size: int) -> bytes:
+    """A ping of exactly size bytes, padded in its params: the server answers it whatever its size."""
+    head, tail = b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"', b'"}}'
+    return head + b"a" * (size - len(head) - len(tail)) + tail
+
+
 def echoed(nested: bytes) -> bytes:
     """The reply that carries this id back, as the server writes it."""
     return b'{"jsonrpc":"2.0","id":' + nested + b',"result":{}}'

@@ -144,6 +144,8 @@ def _lines(source: BinaryIO) -> Iterator[bytes]:
     The rest of such a line is left out a piece at a time, never kept: a client that does not end a
     line cannot make the server read it into memory. The piece is still too long for the protocol,
     which answers with its parse error, and what the client sends after the line is read as usual.
+    The byte more is room for the newline of a message of exactly MAX_MESSAGE_BYTES: the limit is on
+    the message, and such a line arrives whole.
     """
     while True:
         line = source.readline(MAX_MESSAGE_BYTES + 1)
