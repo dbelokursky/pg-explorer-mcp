@@ -44,14 +44,20 @@ def certificates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         folder / name for name in ("ca.key", "ca.crt", "server.key", "server.csr", "server.crt")
     )
     extensions = folder / "san.cnf"
-    extensions.write_text(f"subjectAltName=DNS:{HOSTNAME}\n", encoding="ascii")
+    extensions.write_text(
+        f"subjectAltName=DNS:{HOSTNAME}\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n",
+        encoding="ascii",
+    )
     new_key = ("-newkey", "rsa:2048", "-nodes")
     san = ["-extfile", extensions]
     commands = [
-        # A CA that names what it may do: OpenSSL 3.5 (Python 3.14) rejects an authority
-        # without keyUsage. Old OpenSSL and LibreSSL refuse -addext, so it is tried and dropped.
+        # A CA that names what it may do and who it is: OpenSSL 3.5 (Python 3.14) rejects an authority
+        # without keyUsage and without an authority key identifier. OpenSSL adds the key identifiers
+        # by default, LibreSSL does not, so they are asked for. An OpenSSL that refuses -addext is
+        # tried and dropped (see below).
         ["req", "-x509", *new_key, "-keyout", ca_key, "-out", ca, "-subj", "/CN=pg-explorer-mcp test CA",
-         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+         "-addext", "subjectKeyIdentifier=hash", "-addext", "authorityKeyIdentifier=keyid:always,issuer"],
         ["req", *new_key, "-keyout", key, "-out", request, "-subj", f"/CN={HOSTNAME}"],
         ["x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial", "-out", cert, *san],
     ]  # fmt: skip
