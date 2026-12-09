@@ -183,8 +183,10 @@ def exclusive(folder: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
 
     The next command waits for the one before it, no longer than timeout seconds; StillLockedError says it
     did not get in, and nothing of the block ran. Where no lock can be made the work goes on without
-    one: the files are still replaced whole, only a change made at that moment by another command
-    can then be lost. A command that dies lets its lock go with it: the system closes the file.
+    one: where no lock file can be made, and where the system refuses to lock the one there is (a FIFO
+    named `lock`; a network folder without a lock manager). The files are still replaced whole, only a
+    change made at that moment by another command can then be lost. A command that dies lets its lock
+    go with it: the system closes the file.
     """
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -200,11 +202,17 @@ def exclusive(folder: Path, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
 
 
 def _wait_for(descriptor: int, timeout: float) -> None:
-    """Take the lock, trying again until the time allowed is over."""
+    """Take the lock, trying again until the time allowed is over; without one where the system has none.
+
+    Nothing is taken when the lock cannot be had for a reason that is no other command: the system refuses to
+    lock this file at all (a FIFO named `lock`; a folder on NFS or SMB without a lock manager). The caller goes
+    on as where no lock file can be made. Such a refusal used to come out of exclusive() as a raw OSError from
+    every writing command, though the files themselves could be written.
+    """
     due = time.monotonic() + timeout
     while (failure := _taking(descriptor)) is not None:
         if not _held(failure):
-            raise failure  # not another command: the lock file itself cannot be used
+            return  # not another command: no lock is to be had here
         if time.monotonic() >= due:
             raise StillLockedError(f"another command holds {LOCK!r}") from failure
         time.sleep(0.05)

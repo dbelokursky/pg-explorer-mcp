@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any, Callable, NoReturn
 
 from . import __version__
@@ -122,6 +123,9 @@ class Server:
         if "id" not in message:
             return None  # notifications (initialized, cancelled, ...) need no reply
         msg_id = message["id"]
+        if isinstance(msg_id, float) and not math.isfinite(msg_id):
+            # 1e400 on the wire is a float past every number there is: echoed back, it is not JSON.
+            return _error(None, INVALID_REQUEST, "Invalid request: id must be a finite number")
         params = message.get("params")
         if params is None:
             params = {}
@@ -212,7 +216,29 @@ def _error(msg_id: Any, code: int, message: str, data: Any = None) -> dict[str, 
     return {"jsonrpc": "2.0", "id": msg_id, "error": error}
 
 
+# What answers a reply that cannot be encoded: an id or a protocol version nested past where the encoder goes
+# (the decoder goes deeper), or a number that is not JSON. Flat and ASCII, so it encodes whatever happened,
+# and it is one object even for a batch: there is no telling which request's reply was lost.
+UNENCODABLE_REPLY = json.dumps(
+    _error(None, INTERNAL_ERROR, "Internal error: the reply cannot be encoded"),
+    ensure_ascii=True,
+    separators=(",", ":"),
+).encode("ascii")
+
+
 def _encode(payload: Any) -> bytes:
-    # ensure_ascii escapes everything beyond ASCII and json never emits raw
-    # newlines, so one reply is always exactly one ASCII line.
-    return json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    """The payload as one ASCII line; a payload json cannot take is answered by UNENCODABLE_REPLY.
+
+    ensure_ascii escapes everything beyond ASCII and json never emits raw
+    newlines, so one reply is always exactly one ASCII line.
+
+    Total, because the output seam is where the server is the most exposed: a line the decoder takes
+    (an id nested just short of its limit) can be one the encoder refuses, and handle_line catches
+    the decoder alone. Raised from here, the error went out of main() and the process died with it,
+    and every request after went unanswered.
+    """
+    try:
+        return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    except (RecursionError, TypeError, ValueError) as exc:
+        log.error("the reply cannot be encoded (%s: %s); answering an internal error", type(exc).__name__, exc)
+        return UNENCODABLE_REPLY

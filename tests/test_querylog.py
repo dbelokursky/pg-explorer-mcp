@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import platform
@@ -12,14 +14,17 @@ from typing import Any
 
 import pytest
 
+from pg_explorer_mcp import __main__ as entry
 from pg_explorer_mcp.db import Database
-from pg_explorer_mcp.querylog import QueryLog
+from pg_explorer_mcp.protocol import PARSE_ERROR
+from pg_explorer_mcp.querylog import Mark, QueryLog
 from pg_explorer_mcp.tools import Tool, ToolError, build_tools
-from tests.helpers import ROOT
+from tests.helpers import ROOT, least_depth_that, nested_json, request_with_id, rpc, strict_json
 
 
 def entries(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    """The lines of the log, each loaded the way a strict reader loads it: Infinity is not JSON."""
+    return [strict_json(line) for line in path.read_bytes().splitlines()]
 
 
 def tools_with(query_log: QueryLog, db: Database) -> dict[str, Tool]:
@@ -29,6 +34,26 @@ def tools_with(query_log: QueryLog, db: Database) -> dict[str, Tool]:
 @pytest.fixture
 def log_file(tmp_path: Path) -> Path:
     return tmp_path / "queries.jsonl"
+
+
+def logged(env: dict[str, str], log_file: Path) -> dict[str, str]:
+    """The environment with the query log on and the tools of an analyst, run_select among them."""
+    return dict(env, PG_EXPLORER_MCP_QUERY_LOG=str(log_file), PG_EXPLORER_MCP_PROFILE="analyst")
+
+
+def answers(env: dict[str, str], lines: list[bytes]) -> list[dict[str, Any]]:
+    """What the server answers to these very lines, in-process."""
+    stdout = io.BytesIO()
+    assert entry.main(io.BytesIO(b"".join(line + b"\n" for line in lines)), stdout, env=env) == 0
+    return [strict_json(line) for line in stdout.getvalue().splitlines()]
+
+
+def status_line() -> bytes:
+    return json.dumps(rpc(2, "tools/call", {"name": "status", "arguments": {}})).encode()
+
+
+def text_of(reply: dict[str, Any]) -> str:
+    return str(reply["result"]["content"][0]["text"])
 
 
 def test_the_log_is_off_unless_a_file_is_named(
@@ -142,3 +167,129 @@ def test_status_speaks_russian_about_the_log(unreachable_env: dict[str, str], tm
     relative = tools_with(QueryLog("queries.jsonl", db), db)["status"].call({})
     assert "журнал запросов: queries.jsonl, запись не удалась: путь должен быть абсолютным" in relative
     assert not (tmp_path / "queries.jsonl").exists()
+
+
+class TestWhatTheLogCannotHold:
+    """The log never raises on a tool's behalf (ADR 0005): not over an argument it cannot encode, not over a write
+    the file took in part. Each of these ended the call in -32603 Internal error with a traceback, or left the
+    file holding a line no reader can load while status said all was well."""
+
+    def test_a_lone_surrogate_in_an_argument_is_written_as_its_escape_and_the_call_keeps_its_answer(
+        self, unreachable_env: dict[str, str], log_file: Path
+    ) -> None:
+        """One half of a surrogate pair, the way a client that splits it sends it: no text UTF-8 can carry. With
+        the log on the tool answered -32603 for it; with the log off, its own isError result."""
+        query = "SELECT '" + "\ud800" + "'"
+        call = json.dumps(rpc(1, "tools/call", {"name": "run_select", "arguments": {"query": query}})).encode()
+        with_log = answers(logged(unreachable_env, log_file), [call, status_line()])
+        [without] = answers(dict(unreachable_env, PG_EXPLORER_MCP_PROFILE="analyst"), [call])
+        assert with_log[0] == without
+        assert with_log[0]["result"]["isError"] is True
+        logged_lines = entries(log_file)
+        assert [(line["tool"], line["outcome"]) for line in logged_lines] == [
+            ("run_select", "refused"),  # by the SQL check, which refuses a lone surrogate before anything runs
+            ("status", "ok"),
+        ]
+        assert logged_lines[0]["arguments"] == {"query": query}
+        assert b"\\ud800'" in log_file.read_bytes()  # the escape in the file: the line is still JSON
+        assert f"query log: {log_file}" in text_of(with_log[1])
+        assert "not written" not in text_of(with_log[1])
+
+    def test_a_short_write_is_finished_and_status_never_notices(
+        self, unreachable_env: dict[str, str], log_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """os.write may write a part of what it was asked to and say so by the number it returns: on a RAM disk of
+        2 MB it wrote 3 595 of 7 000 208 bytes and raised nothing. Unnoticed, the file kept half a line with the
+        next one glued to it."""
+        real_write = os.write
+
+        def half(descriptor: int, data: Any) -> int:
+            return real_write(descriptor, bytes(data)[: max(1, len(data) // 2)])
+
+        monkeypatch.setattr(os, "write", half)
+        db = Database(unreachable_env)
+        tools = tools_with(QueryLog(str(log_file), db), db)
+        for _ in range(3):
+            tools["status"].call({})
+        assert "not written" not in tools["status"].call({})  # the fourth, and every line whole
+        assert [line["tool"] for line in entries(log_file)] == ["status"] * 4
+
+    def test_a_write_that_puts_out_nothing_is_a_problem_the_call_survives(
+        self, unreachable_env: dict[str, str], log_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def nothing(_descriptor: int, _data: Any) -> int:
+            return 0
+
+        monkeypatch.setattr(os, "write", nothing)
+        db = Database(unreachable_env)
+        tools = tools_with(QueryLog(str(log_file), db), db)
+        assert "database: unavailable" in tools["status"].call({})
+        # Said as the system says an OSError: "[Errno 5] …" here, "[WinError 5] …" on Windows.
+        problem = str(OSError(errno.EIO, "nothing written of the line", str(log_file)))
+        assert f"query log: {log_file}, not written: {problem}" in tools["status"].call({})
+        assert log_file.read_bytes() == b""
+
+    def test_a_number_past_every_number_is_written_as_its_text(self, log_file: Path) -> None:
+        """1e400 on the wire is a float that is infinite: written as Infinity it made the line one no strict
+        reader loads."""
+        query_log = QueryLog(str(log_file))
+        query_log.write(
+            query_log.start(), "run_select", {"rows": 1e400, "deep": [float("nan"), {"limit": (-1e400,)}]}, "ok"
+        )
+        [line] = entries(log_file)
+        assert line["arguments"] == {"rows": "inf", "deep": ["nan", {"limit": ["-inf"]}]}
+        assert query_log.problem is None
+
+    def test_a_number_past_every_number_on_the_wire_leaves_a_line_that_is_json(
+        self, unreachable_env: dict[str, str], log_file: Path
+    ) -> None:
+        call = (
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_select",'
+            b'"arguments":{"query":"SELECT 1","rows":1e400}}}'
+        )
+        [reply] = answers(logged(unreachable_env, log_file), [call])
+        assert reply["result"]["isError"] is True  # rows is no argument of run_select: as without the log
+        [line] = entries(log_file)
+        assert (line["arguments"]["query"], line["arguments"]["rows"], line["outcome"]) == ("SELECT 1", "inf", "error")
+
+    def test_arguments_nested_past_the_logs_own_encoder_are_left_out_and_the_call_keeps_its_answer(
+        self, unreachable_env: dict[str, str], log_file: Path
+    ) -> None:
+        """json's decoder in the protocol takes the arguments; its encoder in the log sits five frames deeper and
+        does not. The depth is asked of the server itself: the limits move with the Python and, on 3.9, with
+        every frame on the stack."""
+
+        def decodes(depth: int) -> bool:
+            [reply] = answers(unreachable_env, [request_with_id(nested_json(depth, "dict"))])
+            return "result" in reply or reply["error"]["code"] != PARSE_ERROR
+
+        near = least_depth_that(decodes)
+        # params and arguments are the two levels around the value: one short of the decoder's limit.
+        call = (
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_select","arguments":'
+            + nested_json(near - 3, "dict")
+            + b"}}"
+        )
+        with_log = answers(logged(unreachable_env, log_file), [call, status_line()])
+        [without] = answers(dict(unreachable_env, PG_EXPLORER_MCP_PROFILE="analyst"), [call])
+        assert with_log[0] == without
+        assert with_log[0]["result"]["isError"] is True
+        assert f"query log: {log_file}, not written: " in text_of(with_log[1])
+        assert [line["tool"] for line in entries(log_file)] == ["status"]  # not the call whose line could not be made
+
+    def test_a_bug_in_the_log_never_substitutes_its_failure_for_the_tools_answer(
+        self, unreachable_env: dict[str, str], log_file: Path
+    ) -> None:
+        """Whatever the log's own bug is: the tool has run, and its answer is the call's."""
+
+        class Broken(QueryLog):
+            def write(
+                self, _mark: Mark, _tool: str, _arguments: Any, _outcome: str, _message: str | None = None
+            ) -> None:
+                raise RuntimeError("the log is broken")
+
+        db = Database(unreachable_env)
+        tools = tools_with(Broken(str(log_file), db), db)
+        assert "database: unavailable" in tools["status"].call({})
+        assert f"query log: {log_file}, not written: RuntimeError: the log is broken" in tools["status"].call({})
+        assert not log_file.exists()

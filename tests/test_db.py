@@ -325,6 +325,8 @@ class TestRussian:
             tools["describe_table"].call({"table": "заказ", "schema": SCHEMA})
         with pytest.raises(ToolError, match="Команда DELETE запрещена"):
             analyst["run_select"].call({"query": f"DELETE FROM {SCHEMA}.заказы"})
+        with pytest.raises(ToolError, match="одиночный суррогат, U\\+D800"):
+            analyst["run_select"].call({"query": "SELECT '\ud800'"})
         assert lines_of(tools["search_schema"], text="Сумм", schema=SCHEMA) == [
             f"{SCHEMA}.заказы.сумма numeric(10,2) NOT NULL  -- Сумма в рублях"
         ]

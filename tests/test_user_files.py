@@ -4,6 +4,8 @@ are other processes of the test's own: the lock is the lock of the system, or it
 
 from __future__ import annotations
 
+import errno
+import os
 import stat
 import subprocess
 import sys
@@ -43,6 +45,13 @@ with exclusive(Path(sys.argv[2])):
     print("held", flush=True)
     sys.stdin.readline()  # until the test says so
 """
+
+
+# What a system answers when it cannot lock the file at all: NFS or SMB with no lock manager (ENOLCK), a file
+# system that has no locks (ENOTSUP, EOPNOTSUPP: one value on macOS). A missing one on a platform is left out.
+REFUSED_BY_THE_SYSTEM = sorted(
+    {errno.ENOLCK} | {getattr(errno, name, errno.ENOLCK) for name in ("ENOTSUP", "EOPNOTSUPP")}
+)
 
 
 def mode_of(path: Path) -> int:
@@ -225,3 +234,35 @@ class TestTheLock:
         with exclusive(tmp_path / "not-a-folder"):  # its lock file cannot even be made
             ran = True
         assert ran
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+    def test_a_lock_file_that_cannot_be_locked_is_left_alone_and_the_work_goes_on(self, tmp_path: Path) -> None:
+        """A FIFO named `lock` opens for reading and writing, and what the system then says of locking it is its
+        own: macOS refuses ("Operation not supported"), Linux locks a FIFO like any other file. The refusal came
+        out of exclusive() as a raw OSError; either way the files themselves can be written."""
+        os.mkfifo(tmp_path / "lock")
+        with exclusive(tmp_path, timeout=0.2):
+            place(stage(tmp_path / "stands.conf", "one line\n"))
+        assert (tmp_path / "stands.conf").read_text(encoding="utf-8") == "one line\n"
+
+    @pytest.mark.parametrize("code", REFUSED_BY_THE_SYSTEM)
+    def test_when_the_system_refuses_to_lock_nothing_is_held_and_nothing_is_left_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        """ENOLCK: NFS or SMB with no lock manager to answer. It is no other command holding the lock: nothing is
+        waited for, nothing is held, and the descriptor does not stay open behind the block."""
+        offered: list[int] = []
+
+        def refused(descriptor: int) -> None:
+            offered.append(descriptor)
+            raise OSError(code, "the system refuses to lock")
+
+        monkeypatch.setattr(user_files, "_lock", refused)
+        ran = False
+        with exclusive(tmp_path, timeout=0.2):
+            ran = True  # at once: there is nobody to wait for
+        assert ran
+        [descriptor] = offered
+        with pytest.raises(OSError, match=r"^\[(Errno 9|WinError 6)\]") as closed:  # a closed descriptor
+            os.fstat(descriptor)
+        assert closed.value.errno == errno.EBADF  # what Windows answers for its ERROR_INVALID_HANDLE too

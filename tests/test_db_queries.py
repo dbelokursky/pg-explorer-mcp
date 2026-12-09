@@ -4,24 +4,27 @@ The database, its fixtures and the helpers are in tests/db_fixtures.py."""
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
 
 import pytest
 
+from pg_explorer_mcp import __main__ as entry
 from pg_explorer_mcp import i18n
 from pg_explorer_mcp.db import Database, Settings
 from pg_explorer_mcp.queries import SavedQueries
 from pg_explorer_mcp.querylog import QueryLog
 from pg_explorer_mcp.tools import (
+    Tool,
     ToolError,
     build_tools,
     run_saved_query,
 )
 from tests import db_fixtures
 from tests.db_fixtures import SCHEMA, lines_of
-from tests.helpers import ROOT, by_name
+from tests.helpers import ROOT, by_name, rpc, strict_json
 
 admin = db_fixtures.admin
 db = db_fixtures.db
@@ -96,3 +99,72 @@ class TestQueryLog:
         ]
         assert "SQLSTATE 42P01" in logged[-1]["message"]
         assert logged[0]["role"] == Settings.from_env(os.environ).user
+
+
+class TestBrokenCharacters:
+    """A lone surrogate — one half of a pair, the way a client that splits it sends it — is stopped where it is
+    and said in words: by the SQL check before anything runs, or as the statement the driver refuses to encode
+    when it is a name a tool put into its SQL. Neither is an internal error, and the session outlives both."""
+
+    def logged(self, db: Database, log_file: Path) -> dict[str, Tool]:
+        return by_name(build_tools(db, str(ROOT), profile="analyst", query_log=QueryLog(str(log_file), db)))
+
+    def outcomes(self, log_file: Path) -> list[tuple[str, str]]:
+        lines = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        return [(line["tool"], line["outcome"]) for line in lines]
+
+    def test_run_select_refuses_it_and_the_log_calls_that_a_refusal(self, db: Database, tmp_path: Path) -> None:
+        """It used to reach the driver and fail there as UnicodeEncodeError: -32603 in the answer, "failed" — a bug
+        of the server — in the log."""
+        log_file = tmp_path / "queries.jsonl"
+        tools = self.logged(db, log_file)
+        with pytest.raises(ToolError, match="a lone surrogate, U\\+D800") as refused:
+            tools["run_select"].call({"query": "SELECT '\ud800'"})
+        assert "Internal error" not in str(refused.value)
+        assert self.outcomes(log_file) == [("run_select", "refused")]
+
+    def test_a_name_a_tool_puts_into_its_sql_fails_as_an_error_of_the_statement(
+        self, db: Database, tmp_path: Path
+    ) -> None:
+        """sample_rows does not go through the SQL check: the name goes into a statement, and the statement is
+        what the driver refuses to encode. The query log used to call it "failed" — a bug of the server."""
+        log_file = tmp_path / "queries.jsonl"
+        tools = self.logged(db, log_file)
+        with pytest.raises(ToolError, match="PostgreSQL cannot receive the request") as failed:
+            tools["sample_rows"].call({"table": f"{SCHEMA}.or\ud800ders"})
+        assert "Internal error" not in str(failed.value)
+        assert self.outcomes(log_file) == [("sample_rows", "error")]
+        assert lines_of(tools["run_select"], query="SELECT 1 AS alive") == [
+            "alive",
+            "1",
+            "(1 row)",
+        ]  # the session is whole
+
+    def test_through_the_server_no_lone_surrogate_ends_in_an_internal_error(self, tmp_path: Path) -> None:
+        """The server as the agent talks to it, over main(): what used to be -32603 is the tool's own answer."""
+        log_file = tmp_path / "queries.jsonl"
+        env = dict(
+            os.environ,
+            PG_EXPLORER_MCP_QUERY_LOG=str(log_file),
+            PG_EXPLORER_MCP_PROFILE="analyst",
+            PG_EXPLORER_MCP_LANG="en",
+        )
+        calls = [
+            rpc(1, "tools/call", {"name": "run_select", "arguments": {"query": "SELECT '\ud800'"}}),
+            rpc(2, "tools/call", {"name": "sample_rows", "arguments": {"table": "or\ud800ders"}}),
+            rpc(3, "tools/call", {"name": "run_select", "arguments": {"query": "SELECT 1 AS alive"}}),
+        ]
+        stdin = io.BytesIO(b"".join(json.dumps(call).encode() + b"\n" for call in calls))
+        stdout = io.BytesIO()
+        assert entry.main(stdin, stdout, env=env) == 0
+        replies = [strict_json(line) for line in stdout.getvalue().splitlines()]
+        assert ["error" in reply for reply in replies] == [False, False, False]
+        assert [reply["result"]["isError"] for reply in replies] == [True, True, False]
+        assert "a lone surrogate, U+D800" in replies[0]["result"]["content"][0]["text"]
+        assert "PostgreSQL cannot receive the request" in replies[1]["result"]["content"][0]["text"]
+        assert replies[2]["result"]["content"][0]["text"].splitlines() == ["alive", "1", "(1 row)"]
+        assert self.outcomes(log_file) == [
+            ("run_select", "refused"),
+            ("sample_rows", "error"),
+            ("run_select", "ok"),
+        ]
