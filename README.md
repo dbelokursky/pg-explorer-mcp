@@ -91,13 +91,14 @@ create a database and a role (a fresh local PostgreSQL will do):
 ```bash
 python3 scripts/demo.py                                     # pg_mcp_demo and the role mcp_demo_agent, password demo
 python3 install.py password --host localhost --database pg_mcp_demo --user mcp_demo_agent   # type: demo
-PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --profile analyst
+PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --client qwen --profile analyst
 ```
 
 Restart the agent and ask it: "How many orders are there per status?", "Describe the orders table",
 "What is in the hr schema?". The data is the same on every copy (`docs/demo.sql` builds it with
 arithmetic, not `random()`), so the agent's answers match the examples in this README.
-`python3 scripts/demo.py --drop` removes the database and the role.
+`python3 scripts/demo.py --drop` removes the database and the role. The third command names the client of
+the quick start (`--client qwen`); for GigaCode CLI, the default of `install.py`, leave the option out.
 
 ## Installation step by step
 

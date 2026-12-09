@@ -92,13 +92,14 @@ qwen extensions link "$(pwd)"                                    # контек�
 ```bash
 python3 scripts/demo.py                                     # pg_mcp_demo и роль mcp_demo_agent с паролем demo
 python3 install.py password --host localhost --database pg_mcp_demo --user mcp_demo_agent   # ввести: demo
-PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --profile analyst
+PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --client qwen --profile analyst
 ```
 
 Перезапустите агента и спросите: «Сколько заказов в каждом статусе?», «Опиши таблицу заказов», «Что
 в схеме hr?». Данные одинаковы на любой копии (`docs/demo.sql` строит их арифметикой, без `random()`),
 поэтому ответы агента совпадут с примерами в этом README. `python3 scripts/demo.py --drop` удаляет базу
-и роль.
+и роль. Третья команда называет клиента быстрого старта (`--client qwen`); для GigaCode CLI, клиента
+`install.py` по умолчанию, опцию опускают.
 
 ## Установка по шагам
 

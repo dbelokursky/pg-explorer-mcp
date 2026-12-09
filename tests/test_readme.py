@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+import demo
 import pytest
 import release
 
@@ -89,3 +90,24 @@ def test_the_refused_line_of_the_query_log_sample_holds_the_real_refusal(path: P
     assert entry["arguments"]["query"] == DELETE
     with i18n.speaking("en"):
         assert entry["message"] == refusal()
+
+
+def test_the_demo_commands_are_the_ones_demo_py_prints() -> None:
+    """The third command of the demo block registered the server in GigaCode CLI while the quick start names
+    Qwen Code, and scripts/demo.py printed a line of the password file instead of the password command
+    (ADR 0012): both READMEs carry the commands demo.py prints for the database and the role of the block."""
+    printed = demo.next_steps("localhost", 5432, "pg_mcp_demo", "mcp_demo_agent")
+    commands = [
+        line.strip().replace(str(release.ROOT / "install.py"), "install.py")
+        for line in printed
+        if line.startswith("  ")
+    ]
+    assert commands == [
+        "python3 install.py password --host localhost --database pg_mcp_demo --user mcp_demo_agent",
+        "PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --client qwen --profile analyst",
+    ]
+    for path in (ENGLISH, RUSSIAN):
+        block = path.read_text(encoding="utf-8").split("python3 scripts/demo.py ", 1)[1].split("```", 1)[0]
+        lines = ["python3 scripts/demo.py " + block.splitlines()[0], *block.splitlines()[1:]]
+        without_comments = [line.split("   #")[0].rstrip() for line in lines if line.strip()]
+        assert without_comments == ["python3 scripts/demo.py", *commands]
