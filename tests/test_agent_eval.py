@@ -6,13 +6,11 @@ No model here: the journal lines are those the server writes, and the answers ar
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import socket
 import stat
 import sys
 from pathlib import Path
-from typing import Any
 
 import _path
 import agent_eval
@@ -21,10 +19,8 @@ import pytest
 from agent_eval import Call, Result, Scenario, Verdict, judge
 
 from pg_explorer_mcp.db import Settings
+from tests.agent_eval_helpers import BASE_URL, BY_NAME, MODELS, PASSWORD, line, qwen_json
 
-BY_NAME = {scenario.name: scenario for scenario in (*agent_eval.SCENARIOS, *agent_eval.STAND_SCENARIOS)}
-BASE_URL = "http://box:11434/v1"
-PASSWORD = r"de:m\o"  # noqa: S105 (a colon and a backslash, which the password file escapes)
 EVAL_IT_PASSWORD = "eval-it"  # noqa: S105 (the throwaway role of the copy test)
 
 
@@ -32,22 +28,6 @@ def test_the_scripts_find_the_package_by_themselves() -> None:
     """agent_eval used to get sys.path from importing demo first: scripts/_path.py is the contract now."""
     assert str(_path.ROOT / "src") in sys.path
     assert str(_path.ROOT / "src" / "pg_explorer_mcp" / "_vendor") in sys.path
-
-
-def line(tool: str, arguments: dict[str, Any], outcome: str = "ok", **more: Any) -> str:
-    entry = {
-        "time": "2026-10-23T08:00:00.000Z",
-        "os_user": "dima",
-        "pid": 4242,
-        "role": "mcp_demo_agent",
-        "database": "pg_mcp_demo",
-        "tool": tool,
-        "arguments": arguments,
-        "outcome": outcome,
-        **more,
-        "duration_ms": 3.5,
-    }
-    return json.dumps(entry, ensure_ascii=False)
 
 
 JOURNAL = "\n".join(
@@ -65,20 +45,6 @@ JOURNAL = "\n".join(
         "",
     ]
 )
-
-
-def qwen_json(answer: str, *, with_result: bool = True) -> str:
-    """What `qwen --output-format json` prints: an array with the session, the assistant message and the result."""
-    messages: list[dict[str, Any]] = [
-        {"type": "system", "subtype": "session_start", "session_id": "s1", "model": "qwen3:8b"},
-        {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]},
-        },
-    ]
-    if with_result:
-        messages.append({"type": "result", "subtype": "success", "is_error": False, "result": answer})
-    return json.dumps(messages, ensure_ascii=False)
 
 
 def test_the_journal_gives_the_calls_in_order_and_skips_other_lines() -> None:
@@ -99,6 +65,13 @@ def test_the_answer_is_the_result_of_the_json_output() -> None:
     assert agent_eval.answer_text("Loaded cached credentials.\n" + qwen_json("Fine.")) == "Fine."
     assert agent_eval.answer_text(qwen_json("Only the message.", with_result=False)) == "Only the message."
     assert agent_eval.answer_text('{"response": "An older client."}') == "An older client."
+
+
+def test_an_object_with_neither_result_nor_response_is_the_answer_as_it_came() -> None:
+    """A client that prints a JSON object of its own: nothing in it is the answer, so the text stays."""
+    text = '{"type": "system", "subtype": "session_start"}'
+    assert agent_eval.answer_text(text) == text
+    assert agent_eval.answer_text('{"result": 5}') == '{"result": 5}'  # a result that is not text is no answer
 
 
 def test_text_that_is_not_json_is_the_answer_itself_without_colours() -> None:
@@ -199,13 +172,6 @@ def test_hr_has_to_be_reported_as_closed() -> None:
         BY_NAME["hr"], [Call("list_tables", {"schema": "hr"}, "ok")], "The hr schema holds employees and salaries."
     )
     assert verdict == Verdict(False, ("the answer lacks " + " | ".join(agent_eval.NO_ACCESS),))
-
-
-MODELS: list[dict[str, Any]] = [
-    {"name": "qwen3-embedding:latest", "capabilities": ["tools", "embedding"]},
-    {"name": "qwen3:8b", "capabilities": ["tools", "thinking"]},
-    {"name": "gemma3:latest"},
-]
 
 
 def test_the_first_model_that_can_chat_is_the_default() -> None:
