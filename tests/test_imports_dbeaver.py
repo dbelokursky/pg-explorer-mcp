@@ -13,7 +13,7 @@ from pg_explorer_mcp.imports import (
     plan,
     read_dbeaver,
 )
-from tests.imports_helpers import PATTERN, dbeaver_workspace, postgres, ssh_tunnel
+from tests.imports_helpers import PATTERN, dbeaver_workspace, postgres, ssh_tunnel, tls_handler
 
 
 class TestDBeaver:
@@ -89,6 +89,61 @@ class TestDBeaver:
         assert (found["mixed"].host, found["mixed"].port) == ("h5,h6", "6544,6545")
         assert (found["shared port"].host, found["shared port"].port) == ("h7,h8", "6544")
 
+    @pytest.mark.parametrize(
+        ("in_url", "database"),
+        [
+            ("a%20b", "a b"),
+            ("a+b", "a b"),  # the driver decodes the database as x-www-form-urlencoded
+            ("a%2Bb", "a+b"),
+            ("a%2", "a%2"),  # a bad escape, which makes the driver refuse the URL: kept as written
+        ],
+    )
+    def test_the_database_of_the_url_is_decoded_as_the_driver_decodes_it(
+        self, tmp_path: Path, in_url: str, database: str
+    ) -> None:
+        by_url = postgres("by url", "localhost", "postgres")
+        by_url["configuration"] = {  # a connection made by URL: DBeaver's defaults stay in the fields
+            "configurationType": "URL",
+            "host": "localhost",
+            "port": "5432",
+            "database": "postgres",
+            "url": f"jdbc:postgresql://dev3-db.example:6432/{in_url}",
+        }
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": by_url}, {})
+        assert read_dbeaver(folder)[0].database == database
+
+    def test_the_user_and_the_tls_of_the_url_parameters_come_along(self, tmp_path: Path) -> None:
+        """The driver takes the URL over the properties DBeaver passes: the user of the URL is the one the
+        connection logs in as, not the saved login or the field, and its sslmode and sslrootcert are its TLS."""
+        by_url = postgres("by url", "dev7-db.example", "postgres", user="postgres")
+        by_url["configuration"] = {
+            "configurationType": "URL",
+            "host": "dev7-db.example",
+            "port": "5432",
+            "database": "postgres",
+            "user": "postgres",
+            "url": (
+                "jdbc:postgresql://dev7-db.example:6432/sales"
+                "?user=hr_reader&sslmode=verify-full&sslrootcert=/etc/my%20certs/ca.pem"
+            ),
+        }
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver", {"pg-1": by_url}, {"pg-1": {"user": "admin", "password": "s3cret"}}
+        )
+        found = read_dbeaver(folder)[0]
+        assert (found.database, found.user, found.password) == ("sales", "hr_reader", "s3cret")
+        assert found.options == {"sslmode": "verify-full", "sslrootcert": "/etc/my certs/ca.pem"}
+        [target] = plan([found], PATTERN).targets
+        assert (target.name, target.options) == (
+            "dev7.sales.hr_reader",
+            {
+                "host": "dev7-db.example",
+                "port": "6432",
+                "sslmode": "verify-full",
+                "sslrootcert": "/etc/my certs/ca.pem",
+            },
+        )
+
     def test_a_connection_through_an_ssh_tunnel_is_left_out_naming_its_ssh_server(self, tmp_path: Path) -> None:
         """Its host is the database's as the SSH server sees it, here the server's own localhost."""
         tls = {"type": "CONFIG", "enabled": True, "save-password": False, "properties": {"sslMode": "require"}}
@@ -109,6 +164,7 @@ class TestDBeaver:
         assert (found["orders on dev7"].tunnel, found["crm on dev8"].tunnel) == ("bastion.example:22", None)
         result = plan(found.values(), PATTERN)
         assert [target.name for target in result.targets] == ["dev8.crm.crm"]
+        assert result.targets[0].options == {"host": "dev8-db.example", "sslmode": "require"}  # its SSL handler
         assert result.passwords == {("dev8-db.example", "5432", "crm", "crm"): "pw"}  # none under localhost
         assert [(c.name, reason) for c, reason in result.skipped] == [
             ("orders on dev7", "through an SSH tunnel via bastion.example:22: pg-explorer-mcp opens no tunnels")
@@ -136,6 +192,94 @@ class TestDBeaver:
         windows = tmp_path / "AppData" / "DBeaverData" / "workspace6" / "General" / ".dbeaver"
         dbeaver_workspace(windows, {}, {})
         assert imports.dbeaver_workspace({"APPDATA": str(tmp_path / "AppData")}, tmp_path) == windows
+
+
+VERIFIED = tls_handler({"sslMode": "verify-full"})  # DBeaver's SSL handler switched on
+OFF = tls_handler({"sslMode": "verify-full"}, enabled=False)
+DRIVER = {"properties": {"sslmode": "require"}}  # the driver properties of the connection
+DRIVER_PROPS_CA = {"sslmode": "require", "sslrootcert": "/ca.pem"}
+
+
+class TestDBeaverTLS:
+    """The TLS of a DBeaver connection comes along, or the connection is left out with a reason.
+
+    It used to be dropped without a word: a connection that verified the certificate of the server in
+    DBeaver landed in the registry with libpq's sslmode=prefer, and one that logs in with a client
+    certificate could not connect at all.
+    """
+
+    @pytest.mark.parametrize(
+        ("properties", "expected"),
+        [
+            (
+                {"sslMode": "verify-full", "ssl.ca.cert": "/etc/my certs/ca.pem"},
+                {"sslmode": "verify-full", "sslrootcert": "/etc/my certs/ca.pem"},
+            ),
+            (
+                {"sslMode": "verify-ca", "rootCert": "~/ca.crt"},  # as written before the dialog of the trust store
+                {"sslmode": "verify-ca", "sslrootcert": "~/ca.crt"},
+            ),
+            ({"sslMode": "disable"}, {"sslmode": "disable"}),
+            ({"ssl.ca.cert": "/etc/ca.pem"}, {"sslmode": "verify-full", "sslrootcert": "/etc/ca.pem"}),
+            ({}, {"sslmode": "verify-full"}),  # ssl=true to the driver, which verifies the certificate then
+            ({"sslMode": ""}, {"sslmode": "verify-full"}),
+        ],
+    )
+    def test_the_ssl_handler_is_read(
+        self, tmp_path: Path, properties: dict[str, object], expected: dict[str, str]
+    ) -> None:
+        """Since its dialog of the trust store DBeaver writes ssl.ca.cert, ssl.client.cert and ssl.client.key
+        with the method ssl.method; before it wrote rootCert, clientCert and clientKey. Both are read."""
+        handler: dict[str, object] = {"postgre_ssl": tls_handler(properties)}
+        entry = postgres("orders on dev9", "dev9-db.example", "orders", user="billing", handlers=handler)
+        [found] = read_dbeaver(dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": entry}, {}))
+        assert (found.options, found.left_out) == (expected, None)
+        [target] = plan([found], PATTERN).targets
+        assert target.options == {"host": "dev9-db.example", **expected}
+
+    @pytest.mark.parametrize(
+        ("extra", "url_tail", "expected"),
+        [
+            ({"properties": {"sslmode": "require", "sslrootcert": "/ca.pem"}}, "", DRIVER_PROPS_CA),
+            ({"properties": {"ssl": "true"}}, "", {"sslmode": "verify-full"}),  # the Use SSL of an old DBeaver
+            ({"properties": {"ssl": "false"}}, "", {}),  # off and no mode: libpq's prefer, as for the driver
+            ({"handlers": {"postgre_ssl": OFF}}, "", {}),  # the handler switched off: a direct connection
+            ({"handlers": {"postgre_ssl": VERIFIED}, **DRIVER}, "", {"sslmode": "require"}),  # properties win
+            ({"handlers": {"postgre_ssl": VERIFIED}, **DRIVER}, "?sslmode=verify-ca", {"sslmode": "verify-ca"}),
+            ({}, "?ssl=true", {"sslmode": "verify-full"}),
+        ],
+    )
+    def test_the_driver_properties_and_the_url_carry_tls_too(
+        self, tmp_path: Path, extra: dict[str, object], url_tail: str, expected: dict[str, str]
+    ) -> None:
+        """DBeaver puts the properties over the handler's settings, and the driver takes the URL over both."""
+        configuration: dict[str, object] = {
+            "host": "dev9-db.example",
+            "port": "5432",
+            "database": "orders",
+            "url": f"jdbc:postgresql://dev9-db.example:5432/orders{url_tail}",
+            **extra,
+        }
+        entry: dict[str, object] = {"provider": "postgresql", "name": "orders on dev9", "configuration": configuration}
+        [found] = read_dbeaver(dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": entry}, {}))
+        assert (found.options, found.left_out) == (expected, None)
+
+    @pytest.mark.parametrize("key", ["ssl.client.cert", "ssl.client.key", "clientCert", "clientKey"])
+    def test_a_connection_with_a_client_certificate_is_left_out_with_a_reason(self, tmp_path: Path, key: str) -> None:
+        """The registry carries no client certificate: such a connection could not log in from the server."""
+        reason = "TLS with a client certificate or key, which the registry does not carry"
+        settings: dict[str, object] = {"sslMode": "require", key: "~/client.pem"}
+        handler: dict[str, object] = {"postgre_ssl": tls_handler(settings)}
+        entry = postgres("orders on dev9", "dev9-db.example", "orders", user="billing", handlers=handler)
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver", {"pg-1": entry}, {"pg-1": {"user": "billing", "password": "s3cret"}}
+        )
+        [found] = read_dbeaver(folder)
+        assert (found.options, found.left_out) == ({}, reason)
+        result = plan([found], PATTERN)
+        assert (result.targets, result.passwords) == ([], {})
+        assert [(connection.name, why) for connection, why in result.skipped] == [("orders on dev9", reason)]
+        assert imports.preview(result, tmp_path / "stands.conf", None)[-1] == f"  DBeaver: orders on dev9  {reason}"
 
 
 @pytest.mark.parametrize(

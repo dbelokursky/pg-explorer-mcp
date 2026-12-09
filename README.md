@@ -91,13 +91,14 @@ create a database and a role (a fresh local PostgreSQL will do):
 ```bash
 python3 scripts/demo.py                                     # pg_mcp_demo and the role mcp_demo_agent, password demo
 python3 install.py password --host localhost --database pg_mcp_demo --user mcp_demo_agent   # type: demo
-PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --profile analyst
+PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --client qwen --profile analyst
 ```
 
 Restart the agent and ask it: "How many orders are there per status?", "Describe the orders table",
 "What is in the hr schema?". The data is the same on every copy (`docs/demo.sql` builds it with
 arithmetic, not `random()`), so the agent's answers match the examples in this README.
-`python3 scripts/demo.py --drop` removes the database and the role.
+`python3 scripts/demo.py --drop` removes the database and the role. The third command names the client of
+the quick start (`--client qwen`); for GigaCode CLI, the default of `install.py`, leave the option out.
 
 ## Installation step by step
 
@@ -615,7 +616,9 @@ takes its own name as the stand, `IFT-Caldera` becoming `ift-caldera`, and the p
 database is the connection's, from its URL first, and the section is named after its login: which
 schemas that login reads the import cannot know, so the server reads such a database as a whole through
 it, and a stand with a login per schema gets a section per login, as before. The preview lists
-what would be written and what is left out and why; passwords are never shown. `--write` rewrites
+what would be written and what is left out and why; passwords are never shown. A section the registry
+reads already is left out too, and the preview names the file it reads it from: every section of
+`~/.pg_service.conf` named `stand.database.schema`, which the server reads where it lies. `--write` rewrites
 `~/.pg-explorer-mcp/stands.conf` (adding to what is there, or replacing it with `--prune`) and puts the
 passwords into the [password store](#4-the-password-goes-into-the-password-store), a line per login; a
 dated copy of the registry is kept, and when anything fails, nothing is changed: the passwords are kept
@@ -629,7 +632,9 @@ A running server notices a changed registry on its next call, so an import needs
 file that holds a `password=` line gets a warning in `status`, since a password in the registry is clear
 text. A DBeaver connection with several hosts (`h1:6544,h2` with the port 6544, as DBeaver writes it, or a
 URL `jdbc:postgresql://h1:6544,h2:6544/db`) keeps them all, and the store gets a line per host, since each
-host may be a login of its own.
+host may be a login of its own. The TLS settings of a DBeaver connection — its SSL handler, the driver
+properties or the URL — come along as `sslmode` and `sslrootcert`; a connection with a client certificate
+or key, which the registry does not carry, is left out, and the preview says so.
 
 `import datagrip` reads the global data sources of each JetBrains IDE, from its newest version, and
 DataGrip's projects in `~/DataGripProjects`; the other IDEs keep data sources in the projects of your
@@ -673,9 +678,12 @@ python3 install.py export pg-service --write --pgpass   # and the passwords into
 | PostgreSQL extension of VS Code (Microsoft) | `vscode-pgsql` | `pgsql.connections` in the user settings; `--editor cursor` or `windsurf` for those editors | Reload the window |
 | SQLTools | `sqltools` | `sqltools.connections` in the user settings, with an empty password | Reload the window |
 
-A stand with several hosts goes to psql, DBeaver and DataGrip with all of them. pgAdmin and the PostgreSQL
-extension have one port field, so they get the list when the hosts share a port and the first host
-otherwise; SQLTools connects to one host and gets the first.
+A stand with several hosts goes to psql, DBeaver and DataGrip with all of them. In DBeaver a connection
+is connected by its host, port and database fields when they mean the same in every DBeaver — one host,
+or several on 5432 — and otherwise by URL («Connect by: URL» in its dialog), which DBeaver takes as
+written: several hosts on another port, or with a port each. pgAdmin and the PostgreSQL extension have
+one port field, so they get the list when the hosts share a port and the first host otherwise; SQLTools
+connects to one host and gets the first.
 
 An export replaces only the connections it brings, found by a stable id or by name, and keeps the
 rest: what you made in the tool, and what an earlier export brought for other stands. Each changed

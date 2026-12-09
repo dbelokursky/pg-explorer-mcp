@@ -509,7 +509,7 @@ def _connections(args: argparse.Namespace) -> list[imports.Connection] | None:
         return None
     path = Path(args.file).expanduser()
     print(t("import.reading", source=path))
-    return imports.read_pg_service(path)
+    return imports.read_pg_service(path, imports.registered_sections(shell_env()))
 
 
 def offer_import(language: str) -> None:

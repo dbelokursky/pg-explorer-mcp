@@ -121,11 +121,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"could not do it as {settings.describe()}: {exc}", file=sys.stderr)
         return 1
     print(f"created the database {args.database} and the role {args.role}, which reads the {SCHEMA} schema")
-    print("next, as a line of the password file (~/.pgpass, chmod 600), with the password you chose:")
-    print(f"  {settings.host}:{settings.port}:{args.database}:{args.role}:<password>")
-    print("then register the server for the demo:")
-    print(f"  PGDATABASE={args.database} PGUSER={args.role} python3 {ROOT / 'install.py'} --profile analyst")
+    for line in next_steps(settings.host, settings.port, args.database, args.role):
+        print(line)
     return 0
+
+
+def next_steps(host: str, port: int, database: str, role: str) -> list[str]:
+    """What to run once the database and the role exist: the password into the password store, the server registered.
+
+    The commands are those of the README, which tests/test_readme.py holds to this text. The password never
+    comes as a line of the password file: it goes into the store from the terminal (ADR 0012), with the
+    port named when it is not the default. --client qwen is the client of the README's quick start; without
+    it install.py registers the server in GigaCode CLI, its default, and that agent never gets the demo.
+    """
+    ask = f"python3 {ROOT / 'install.py'} password --host {host}"  # the command that asks for it in a terminal
+    if port != 5432:
+        ask += f" --port {port}"
+    register = f"PGDATABASE={database} PGUSER={role} python3 {ROOT / 'install.py'} --client qwen --profile analyst"
+    return [
+        "put the password of the role into the password store; the terminal asks for it:",
+        f"  {ask} --database {database} --user {role}",
+        "then register the server for the demo (--client qwen is for Qwen Code; GigaCode CLI needs no --client):",
+        f"  {register}",
+    ]
 
 
 if __name__ == "__main__":

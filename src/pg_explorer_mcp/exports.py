@@ -134,6 +134,24 @@ def one_port(item: Connection) -> tuple[str, int]:
     return item.host, item.port
 
 
+def dbeaver_fields(item: Connection) -> tuple[str, int, str]:
+    """The host field, the port field and the configuration type of a DBeaver connection.
+
+    MANUAL is the type whose URL DBeaver builds from the fields. That is right in every generation of
+    DBeaver for one host, and for several only when they all sit on 5432: they go bare with that port,
+    "h1,h2" and 5432, and the URL is jdbc:postgresql://h1:5432,h2:5432/db. Since DBeaver 26.2.5 a host with
+    a colon of its own is wrapped in brackets as an IPv6 address ("[h1:6544]") and does not resolve, while
+    every bare host is given the port field; before 26.2.5 only the last host got that port and the others
+    took pgjdbc's 5432. Several hosts on another port, one shared or a port each, therefore go as type URL
+    ("Connect by: URL" in DBeaver's dialog): DBeaver takes that URL as it is in every generation, and it
+    names every host with its port. The fields are filled in as DBeaver fills them itself in that mode,
+    although it reads the URL alone there. The import reads every host of either type.
+    """
+    if len(item.hosts) == 1 or all(port == 5432 for _, port in item.hosts):
+        return host_list(item), item.port, "MANUAL"
+    return host_list(item), item.port, "URL"
+
+
 def address_key(pairs: Sequence[tuple[str, object]]) -> str:
     """host:port of every host, the names in lower case, for telling the same connection in two places."""
     return ",".join(f"{str(host).lower()}:{port}" for host, port in pairs)
@@ -263,15 +281,16 @@ def dbeaver(items: Sequence[Connection], previous: Mapping[str, Any] | None = No
     data_sources: dict[str, Any] = dict(old["connections"]) if isinstance(old.get("connections"), dict) else {}
     for item in items:
         folders.setdefault(item.stand, {})
-        # DBeaver builds the URL as host:port, so with several hosts every host but the last carries
-        # its port in the host field: "h1:6544,h2" with the port 6544 gives h1:6544,h2:6544.
-        *earlier, (last_host, last_port) = item.hosts
+        # DBeaver builds the URL of a MANUAL connection from the fields and takes the URL of one of type
+        # URL as it is (PostgreDataSourceProvider.getConnectionURL); dbeaver_fields says which stand goes
+        # which way, so that no host is lost in any generation of DBeaver.
+        host, port, kind = dbeaver_fields(item)
         configuration: dict[str, Any] = {
-            "host": ",".join([*(f"{host}:{port}" for host, port in earlier), last_host]),
-            "port": str(last_port),
+            "host": host,
+            "port": str(port),
             "database": item.dbname,
-            "url": jdbc_url(item, tls=False),  # DBeaver builds the URL of a MANUAL connection itself
-            "configurationType": "MANUAL",
+            "url": jdbc_url(item, tls=False),  # the URL of a URL connection; of a MANUAL one DBeaver builds its own
+            "configurationType": kind,
             "type": "dev",
             "auth-model": "postgres_pgpass",
             "user": item.user,

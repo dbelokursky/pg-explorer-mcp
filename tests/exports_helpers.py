@@ -18,6 +18,21 @@ VERIFIED = Connection(
 # Stands with two hosts: each with a port of its own, and both on one port.
 TWO = Connection("ift1", "orders", "billing", "h1", 6544, "orders", "billing", None, more_hosts=(("h2", 6545),))
 SAME = Connection("ift2", "orders", "billing", "h1", 6544, "orders", "billing", None, more_hosts=(("h2", 6544),))
+# Several hosts on the default port: the one case of several hosts that goes to DBeaver as host fields.
+STD = Connection("ift3", "orders", "billing", "h1", 5432, "orders", "billing", None, more_hosts=(("h2", 5432),))
+# A port per host, behind TLS whose CA is named: what a URL connection carries whole.
+CLUSTER = Connection(
+    "dev9",
+    "orders",
+    "billing",
+    "h1",
+    6544,
+    "orders",
+    "billing",
+    "verify-full",
+    "/etc/my certs/ca.pem",
+    more_hosts=(("h2", 6545),),
+)
 
 
 def registry(tmp_path: Path, text: str, service: str | None = None) -> dict[str, str]:
