@@ -11,9 +11,10 @@ import pytest
 from tests.helpers import ROOT
 
 WORKFLOWS = ROOT / ".github" / "workflows"
-# The runs that must see develop: the tests of its code, and the audit of its lock, the branch Dependabot
-# opens its pull requests into. codeql.yml is not here on purpose: its schedule scans the released code.
-NIGHT_ON_DEVELOP = ("audit.yml", "tests.yml")
+# The runs that must see develop: the tests of its code, the audit of its lock, the branch Dependabot
+# opens its pull requests into, and the weekly CodeQL scan, which read the released code while every
+# pull request scanned develop.
+NIGHT_ON_DEVELOP = ("audit.yml", "codeql.yml", "tests.yml")
 DEVELOP_ON_SCHEDULE = "ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}"
 # A checkout step: its with-block, the lines indented deeper than the step itself.
 CHECKOUT = re.compile(r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n((?:(?: {8})+[^\n]*\n)*)")
