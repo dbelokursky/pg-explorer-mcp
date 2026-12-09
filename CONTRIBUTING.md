@@ -71,7 +71,9 @@ TLS-прослойку со своим сертификатом, самому с
 `pg-explorer-mcp-test-<pid>` и удаляет её. Хранилище Windows (DPAPI) пробуют тесты, которые идут только
 на Windows — в её джобах CI. Связку ключей Linux пробует отдельная джоба
 `password store (Linux keyring)`: настоящий `secret-tool` против gnome-keyring на своей D-Bus-сессии с
-пустым паролем; локально тот же тест включается `PG_EXPLORER_MCP_TEST_KEYRING=1` на Linux-десктопе.
+пустым паролем; локально тот же тест включается `PG_EXPLORER_MCP_TEST_KEYRING=1` на Linux-десктопе. Джоба запускает
+`tests/test_passwords.py` целиком, поэтому тест настоящего keyring остаётся в файле с этим именем; остальные тесты
+хранилища паролей — в `test_passwords_*.py`.
 
 CI гоняет то же самое, но на PR — сокращённый набор, а полный — ночью по расписанию на `develop` и при push в
 `develop` или `main` от человека: слияния, которые автослияние делает встроенным токеном workflow, — это push от
@@ -190,7 +192,7 @@ CI), `--lang ru|en` (язык вопросов и сервера; по умол�
 | `src/pg_explorer_mcp/_vendor/` | pg8000 и его зависимости на чистом Python, как их выпустили на PyPI |
 | `run.py` | запуск из клона репозитория: `python -I run.py` |
 | `install.py` | регистрация сервера в настройках агента |
-| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` и в `install_helpers.py` (что делят тесты `install.py`) |
+| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` и в `<область>_helpers.py` (`install_helpers.py`, `imports_helpers.py`, `exports_helpers.py`, `passwords_helpers.py`, `agent_eval_helpers.py` — что делят тесты одной области); фикстуры интеграционных тестов с их базой — в `db_fixtures.py` и `stands_db_fixtures.py`: модуль тестов привязывает нужные присваиванием (`db = db_fixtures.db`), потому что имена `tools` и `pool` в `conftest.py` уже заняты стендами без базы, а импорт фикстуры даёт F811 на каждом параметре-тёзке |
 | `scripts/` | служебные скрипты разработки |
 | `docs/adr/` | принятые решения и их причины |
 
