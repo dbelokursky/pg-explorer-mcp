@@ -20,7 +20,7 @@ from .tools import Tool, ToolError
 
 log = logging.getLogger(__name__)
 
-# A line longer than any real MCP message: answering one error line is better than buffering it all.
+# A message longer than any real MCP message: answering one error line is better than buffering it all.
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 
 # Legacy protocol revisions, agreed through initialize, newest first.
@@ -95,7 +95,10 @@ class Server:
 
     def handle_line(self, line: bytes) -> bytes | None:
         """One line in, at most one reply line out."""
-        if len(line) > MAX_MESSAGE_BYTES:
+        # The limit is on the message: the newline that ends its line is not part of it. A message of exactly
+        # MAX_MESSAGE_BYTES comes out of the transport with its newline, one byte more, and is taken.
+        size = len(line) - 1 if line.endswith(b"\n") else len(line)
+        if size > MAX_MESSAGE_BYTES:
             return _encode(_error(None, PARSE_ERROR, f"Parse error: the message exceeds {MAX_MESSAGE_BYTES} bytes"))
         try:
             message = json.loads(line, parse_constant=_reject_constant)

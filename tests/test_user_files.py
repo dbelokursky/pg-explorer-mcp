@@ -4,6 +4,7 @@ are other processes of the test's own: the lock is the lock of the system, or it
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import stat
@@ -58,6 +59,12 @@ def mode_of(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
+def aged(path: Path, hours: float) -> None:
+    """A file last written that many hours ago: as old as the waiting text of a command that died then."""
+    old = time.time() - hours * 60 * 60
+    os.utime(path, (old, old))
+
+
 class TestStaging:
     def test_two_texts_for_one_file_wait_each_in_a_file_of_its_own(self, tmp_path: Path) -> None:
         """They used to wait in one file: the first command published the text of the second, and the second failed."""
@@ -85,6 +92,98 @@ class TestStaging:
         assert (named, real.parent) == (tmp_path / "data" / "passwords", tmp_path / "data")
         discard([(named, real, waiting)])
         assert not waiting.exists()
+
+    def test_a_waiting_text_of_a_command_killed_before_it_could_place_it_goes_with_the_next_one(
+        self, tmp_path: Path
+    ) -> None:
+        """SIGKILL between stage() and place(): no code of that command ran after it, so its waiting text — readable
+        by its owner alone, but holding the file's new text, a password perhaps — stayed next to the file for good,
+        and no later command swept it. The next text staged for the same file removes it; the name is one stage()
+        made itself."""
+        target = tmp_path / "pgpass"
+        killed = stage(target, "db.example:5432:orders:billing:s3cret\n")
+        aged(killed[2], hours=2)
+        staged = stage(target, "new\n")
+        assert not killed[2].exists()
+        assert place(staged) is None
+        assert (target.read_text(encoding="utf-8"), [child.name for child in tmp_path.iterdir()]) == (
+            "new\n",
+            ["pgpass"],
+        )
+
+    def test_a_waiting_text_made_a_moment_ago_is_left_alone(self, tmp_path: Path) -> None:
+        """Under an hour old, it may be the waiting text of a command running now (3.9 next to 3.14 on one machine)."""
+        target = tmp_path / "stands.conf"
+        running = stage(target, "still to be placed\n")
+        other = stage(target, "new\n")
+        assert running[2].read_text(encoding="utf-8") == "still to be placed\n"
+        assert place(other) is None
+        assert place(running) is not None  # the command it belongs to goes on to place it
+        assert target.read_text(encoding="utf-8") == "still to be placed\n"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "stands.conf.bak-20261201-000000",  # a dated copy of the file itself
+            "stands.conf.tmp",  # a .tmp of somebody else's
+            f"stands.conf{user_files.NEW}.tmp",  # the marker without a part of its own
+            f"stands.conf{user_files.NEW}ab12cd34.tmp.bak",  # not a .tmp
+            f"stands.conf{user_files.NEW[:-1]}ab12cd34.tmp",  # nearly the marker
+            f"stands.confx{user_files.NEW}ab12cd34.tmp",  # the waiting text of another file
+        ],
+    )
+    def test_what_is_not_a_waiting_text_of_this_file_stays_however_old(self, tmp_path: Path, name: str) -> None:
+        """Only the waiting texts of this very file go. An unrelated .tmp, a dated copy, a file named nearly so and the
+        waiting text of another file are the user's and stay; so does the file itself, however old."""
+        target = tmp_path / "stands.conf"
+        kept = tmp_path / name
+        kept.write_text("not ours\n", encoding="utf-8")
+        aged(kept, hours=3)
+        target.write_text("old\n", encoding="utf-8")
+        aged(target, hours=3)
+        backup = place(stage(target, "new\n"))
+        assert backup is not None
+        assert kept.read_text(encoding="utf-8") == "not ours\n"
+        assert (target.read_text(encoding="utf-8"), backup.read_text(encoding="utf-8")) == ("new\n", "old\n")
+
+    def test_a_leftover_that_cannot_be_removed_does_not_stop_the_command(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another user's file in a shared folder, a folder that refuses: the waiting text stays, and the command
+        writes its file."""
+        target = tmp_path / "stands.conf"
+        leftover = target.with_name(f"stands.conf{user_files.NEW}ab12cd34.tmp")
+        leftover.write_text("left\n", encoding="utf-8")
+        aged(leftover, hours=2)
+        unlink = Path.unlink
+
+        def stubborn(self: Path, *, missing_ok: bool = False) -> None:
+            if self == leftover:
+                raise PermissionError(errno.EACCES, "Operation not permitted")
+            unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", stubborn)
+        staged = stage(target, "new\n")
+        assert place(staged) is None
+        assert (target.read_text(encoding="utf-8"), leftover.read_text(encoding="utf-8")) == ("new\n", "left\n")
+
+    def test_a_leftover_that_vanished_between_the_listing_and_the_look_is_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Listed, and gone before its time was read: placed by its own command a moment ago. Nothing is made of it."""
+
+        class Vanished:
+            name = f"stands.conf{user_files.NEW}ab12cd34.tmp"
+
+            def is_file(self) -> bool:
+                return True
+
+            def stat(self) -> os.stat_result:
+                raise OSError(errno.ENOENT, "No such file or directory")
+
+        monkeypatch.setattr(os, "scandir", lambda _path: contextlib.nullcontext(iter([Vanished()])))
+        assert place(stage(tmp_path / "stands.conf", "new\n")) is None
+        assert (tmp_path / "stands.conf").read_text(encoding="utf-8") == "new\n"
 
 
 class TestReplacing:

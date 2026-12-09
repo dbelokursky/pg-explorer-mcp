@@ -7,6 +7,8 @@ import contextvars
 import io
 import json
 import socket
+import stat
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -911,6 +913,20 @@ class TestOfflineTools:
             "orders",
         )
         assert entry["outcome"] == "ok"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+    def test_the_stand_status_warns_of_a_query_log_other_users_can_read(self, pool: Pool, tmp_path: Path) -> None:
+        """The same frame as the single database's status (status_frame): the warning of the query log is among the
+        warnings, before the registry's own problems, which come last; the file is left as it is."""
+        log = tmp_path / "queries.jsonl"
+        log.write_text("", encoding="utf-8")
+        log.chmod(0o644)
+        status = by_name(build_stand_tools(pool, str(ROOT), query_log=QueryLog(str(log), pool)))["status"]
+        warning = f"warning: the query log {log} is readable by other users: chmod 600 {log}"
+        lines = status.call({}).splitlines()
+        assert warning in lines
+        assert lines.index(f"query log: {log}") < lines.index(warning)  # after the line of the log, among the warnings
+        assert stat.S_IMODE(log.stat().st_mode) == 0o644
 
 
 def test_the_stand_argument_names_the_stands_of_the_registry(registry: Registry, tmp_path: Path) -> None:

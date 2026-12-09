@@ -37,6 +37,7 @@ from tests.helpers import (
     nested_json,
     request_with_id,
     rpc,
+    sized_ping,
     strict_json,
 )
 
@@ -228,6 +229,21 @@ class TestLegacyProtocol:
         assert reply is not None
         assert json.loads(reply)["error"]["code"] == PARSE_ERROR
         assert "exceeds" in json.loads(reply)["error"]["message"]
+
+    @pytest.mark.parametrize("ending", [b"", b"\n"], ids=["the-last-line-without-a-newline", "newline-terminated"])
+    def test_a_message_of_exactly_the_limit_is_taken_and_one_byte_more_is_not(
+        self, server: Server, ending: bytes
+    ) -> None:
+        """The limit is on the message, not on its line. The newline that ends the line was counted in it: a message of
+        exactly MAX_MESSAGE_BYTES bytes arrives from the transport with its newline, one byte more than the limit, and
+        was refused as exceeding it. One byte under the limit and the limit itself are answered; one byte more is the
+        parse error every longer message gets."""
+        for size in (MAX_MESSAGE_BYTES - 1, MAX_MESSAGE_BYTES):
+            assert server.handle_line(sized_ping(size) + ending) == b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        refused = server.handle_line(sized_ping(MAX_MESSAGE_BYTES + 1) + ending)
+        assert refused is not None
+        assert json.loads(refused)["error"]["code"] == PARSE_ERROR
+        assert "exceeds" in json.loads(refused)["error"]["message"]
 
     def test_reply_is_one_ascii_line_whatever_the_tool_returns(self, server: Server) -> None:
         message = rpc(7, "tools/call", {"name": "echo", "arguments": {"text": "таблица\nзаказы"}})
