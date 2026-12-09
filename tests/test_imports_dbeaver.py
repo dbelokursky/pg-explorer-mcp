@@ -89,6 +89,61 @@ class TestDBeaver:
         assert (found["mixed"].host, found["mixed"].port) == ("h5,h6", "6544,6545")
         assert (found["shared port"].host, found["shared port"].port) == ("h7,h8", "6544")
 
+    @pytest.mark.parametrize(
+        ("in_url", "database"),
+        [
+            ("a%20b", "a b"),
+            ("a+b", "a b"),  # the driver decodes the database as x-www-form-urlencoded
+            ("a%2Bb", "a+b"),
+            ("a%2", "a%2"),  # a bad escape, which makes the driver refuse the URL: kept as written
+        ],
+    )
+    def test_the_database_of_the_url_is_decoded_as_the_driver_decodes_it(
+        self, tmp_path: Path, in_url: str, database: str
+    ) -> None:
+        by_url = postgres("by url", "localhost", "postgres")
+        by_url["configuration"] = {  # a connection made by URL: DBeaver's defaults stay in the fields
+            "configurationType": "URL",
+            "host": "localhost",
+            "port": "5432",
+            "database": "postgres",
+            "url": f"jdbc:postgresql://dev3-db.example:6432/{in_url}",
+        }
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": by_url}, {})
+        assert read_dbeaver(folder)[0].database == database
+
+    def test_the_user_and_the_tls_of_the_url_parameters_come_along(self, tmp_path: Path) -> None:
+        """The driver takes the URL over the properties DBeaver passes: the user of the URL is the one the
+        connection logs in as, not the saved login or the field, and its sslmode and sslrootcert are its TLS."""
+        by_url = postgres("by url", "dev7-db.example", "postgres", user="postgres")
+        by_url["configuration"] = {
+            "configurationType": "URL",
+            "host": "dev7-db.example",
+            "port": "5432",
+            "database": "postgres",
+            "user": "postgres",
+            "url": (
+                "jdbc:postgresql://dev7-db.example:6432/sales"
+                "?user=hr_reader&sslmode=verify-full&sslrootcert=/etc/my%20certs/ca.pem"
+            ),
+        }
+        folder = dbeaver_workspace(
+            tmp_path / ".dbeaver", {"pg-1": by_url}, {"pg-1": {"user": "admin", "password": "s3cret"}}
+        )
+        found = read_dbeaver(folder)[0]
+        assert (found.database, found.user, found.password) == ("sales", "hr_reader", "s3cret")
+        assert found.options == {"sslmode": "verify-full", "sslrootcert": "/etc/my certs/ca.pem"}
+        [target] = plan([found], PATTERN).targets
+        assert (target.name, target.options) == (
+            "dev7.sales.hr_reader",
+            {
+                "host": "dev7-db.example",
+                "port": "6432",
+                "sslmode": "verify-full",
+                "sslrootcert": "/etc/my certs/ca.pem",
+            },
+        )
+
     def test_a_connection_through_an_ssh_tunnel_is_left_out_naming_its_ssh_server(self, tmp_path: Path) -> None:
         """Its host is the database's as the SSH server sees it, here the server's own localhost."""
         tls = {"type": "CONFIG", "enabled": True, "save-password": False, "properties": {"sslMode": "require"}}

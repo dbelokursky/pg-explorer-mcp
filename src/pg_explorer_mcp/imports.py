@@ -35,6 +35,7 @@ _IDE_FOLDER = re.compile(r"([A-Za-z]+)(\d{4})\.(\d+)")  # the settings of one ve
 DEFAULT_STAND_PATTERN = r"(dev|ift)[-_ ]?\d+"  # letters, then a number, with or without a separator between
 _SEPARATORS = re.compile(r"[-_ ]+")  # what a stand the pattern found loses: DEV-27 is the stand dev27
 _NAME_WORD = re.compile(r"[a-z0-9_$]+")  # the words of a connection name that may make a stand name
+_TLS = ("sslmode", "sslrootcert")  # what the registry carries of TLS: libpq and pgjdbc take these names
 
 
 class ImportRefusedError(Exception):
@@ -109,7 +110,7 @@ def read_dbeaver(folder: Path) -> list[Connection]:
             continue
         configuration = entry.get("configuration", {})
         saved = credentials.get(identifier, {}).get("#connection", {})
-        host, port, database = dbeaver_address(configuration)
+        host, port, database, parameters = dbeaver_address(configuration)
         connections.append(
             Connection(
                 source="DBeaver",
@@ -118,8 +119,9 @@ def read_dbeaver(folder: Path) -> list[Connection]:
                 host=host,
                 port=port,
                 database=database,
-                user=str(saved.get("user") or configuration.get("user") or ""),
+                user=parameters.get("user") or str(saved.get("user") or configuration.get("user") or ""),
                 password=saved.get("password") or None,
+                options={key: parameters[key] for key in _TLS if parameters.get(key)},
                 tunnel=dbeaver_tunnel(configuration),
             )
         )
@@ -140,24 +142,26 @@ def _dbeaver_credentials(path: Path) -> dict[str, dict[str, dict[str, str]]]:
     return decoded if isinstance(decoded, dict) else {}
 
 
-def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str]:
-    """Host, port and database of a DBeaver connection, the hosts as a libpq list when there are several.
+def dbeaver_address(configuration: Mapping[str, object]) -> tuple[str, str, str, dict[str, str]]:
+    """Host, port, database and URL parameters of a DBeaver connection; several hosts as a libpq list.
 
     The URL comes first and the fields fill in what it lacks: a connection made by URL keeps DBeaver's
     defaults in its fields, "postgres" as the database among them, and a connection made by fields has
     its URL built from them anyway. DBeaver keeps several hosts as the host field "h1:6544,h2" with the
     port field 6544 and the URL jdbc:postgresql://h1:6544,h2:6544/db: a host without a port of its own
-    takes the port field.
+    takes the port field. The database is decoded as the driver decodes it (jdbc_address): a%20b and a+b
+    are "a b", and a%2Bb is "a+b". A bad escape, which makes the driver refuse the URL, stays as written.
     """
     host = str(configuration.get("host") or "")
     port = str(configuration.get("port") or "")
-    database = str(configuration.get("database") or "")
-    match = re.match(r"jdbc:postgresql://([^/?]+)/?([^?]*)", str(configuration.get("url") or ""))
+    url = str(configuration.get("url") or "")
+    match = re.match(r"jdbc:postgresql://([^/?]+)/?([^?]*)", url)
     pairs = _endpoints(match.group(1) if match else host, port or "5432")
-    database = (match.group(2) if match else "") or database
+    _, _, from_url, parameters = jdbc_address(url)
+    database = from_url or str(configuration.get("database") or "")
     if not pairs:
-        return "", port or "5432", database
-    return (*join_hosts(pairs), database)
+        return "", port or "5432", database, parameters
+    return (*join_hosts(pairs), database, parameters)
 
 
 def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
