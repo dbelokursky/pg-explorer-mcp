@@ -51,6 +51,23 @@ class TestLines:
         lines = ["# mine", "*:*:*:billing:star", line_of(LOGIN, "exact")]
         assert without(lines, [LOGIN]) == ["# mine", "*:*:*:billing:star"]
 
+    def test_merged_puts_a_new_login_in_front_of_a_wildcard_that_would_beat_it(self) -> None:
+        # libpq takes the first line that fits, so a line appended after "*:*:*:*" would never be
+        # used, whatever the command that wrote it says.
+        out = passwords.merged(["# mine", "*:*:*:*:old"], {("dev7-db", "5432", "orders", "billing"): "s3cret"})
+        assert out == ["# mine", "dev7-db:5432:orders:billing:s3cret", "*:*:*:*:old"]
+
+    def test_merged_moves_the_line_of_a_login_that_stood_below_its_winner(self) -> None:
+        lines = ["*:*:orders:billing:star", "dev7-db:5432:orders:billing:exact"]
+        out = passwords.merged(lines, {("dev7-db", "5432", "orders", "billing"): "s3cret"})
+        assert out == ["dev7-db:5432:orders:billing:s3cret", "*:*:orders:billing:star"]
+
+    def test_merged_replaces_and_appends_when_nothing_in_the_file_beats_the_lines(self) -> None:
+        lines = ["dev7-db:5432:orders:billing:old", "# mine"]
+        written = {("dev7-db", "5432", "orders", "billing"): "s3cret", ("h", "5432", "db", "u"): "pw"}
+        out = passwords.merged(lines, written)
+        assert out == ["dev7-db:5432:orders:billing:s3cret", "# mine", "h:5432:db:u:pw"]
+
 
 class TestLookup:
     @staticmethod

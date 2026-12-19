@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from pg_explorer_mcp.budget import Keep, fit_to_budget, shorten
 from pg_explorer_mcp.db import split_hosts
 from pg_explorer_mcp.diagram import _attribute_name, mermaid_type
-from pg_explorer_mcp.passwords import split_line
+from pg_explorer_mcp.passwords import matches, merged, split_line
 from pg_explorer_mcp.stands import stand_ranges, summarize
 from pg_explorer_mcp.tools import _like_escape
 
@@ -29,6 +29,35 @@ name = st.from_regex(r"[a-z]{1,3}[1-9][0-9]{0,2}", fullmatch=True)
 def test_a_pgpass_line_splits_into_the_fields_it_was_written_from(fields: list[str]) -> None:
     line = ":".join(fields)
     assert split_line(line) == fields
+
+
+written_login = st.tuples(
+    st.sampled_from(["h1", "h2", "localhost"]),
+    st.sampled_from(["5432", "6543"]),
+    st.sampled_from(["orders", "crm"]),
+    st.sampled_from(["anna", "bob"]),
+)
+file_login = st.tuples(
+    st.sampled_from(["h1", "h2", "*"]),
+    st.sampled_from(["5432", "6543", "*"]),
+    st.sampled_from(["orders", "crm", "*"]),
+    st.sampled_from(["anna", "bob", "*"]),
+)
+
+
+@given(
+    st.lists(file_login, max_size=12),
+    st.dictionaries(written_login, st.text(alphabet="ab", min_size=1, max_size=8), max_size=4),
+)
+def test_a_written_password_is_the_one_the_file_hands_back(
+    entries: list[tuple[str, str, str, str]], written: dict[tuple[str, str, str, str], str]
+) -> None:
+    # merged places a line where it wins: whatever the file held, libpq's first fit for a written
+    # login is the line written for it, not an older wildcard above it.
+    file = [":".join((*entry, "old")) for entry in entries]
+    out = merged(file, written)
+    for (host, port, database, user), password in written.items():
+        assert matches(out, host, int(port), database, user) == password
 
 
 @given(st.lists(field.filter(str), min_size=1, max_size=5), st.lists(field, min_size=1, max_size=5))
