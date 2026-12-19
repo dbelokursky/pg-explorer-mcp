@@ -77,6 +77,16 @@ DEFAULT_PROFILE = "explore"
 DEFAULT_NAME = "pg"  # the entry install.py writes; further databases are pg-<name>
 STRICTEST_PROFILE = "schema"
 
+
+class NothingLine(str):
+    """The line an answer with nothing in it ends with, as search_schema and run_select write them.
+
+    A call over several stands folds the stands that answered with nothing into one line; it tells
+    them by what the line is, not by what it says: the wording may change, the fact may not. To
+    everything else — the joining, the comparing, the wire — it is the line it carries.
+    """
+
+
 # What each tool is called and says of itself, the same whichever entry offers it: the single database's
 # or the stands' (ADR 0006: a tool keeps its name and its meaning). The numbers in a description are the
 # limits the tools answer by.
@@ -856,7 +866,7 @@ def search_schema(
                 lead = t("search.guessed_schema", schema=params["schema"])
                 return [lead, *search_schema(db, fragment, None, limit=limit, glossary=glossary)]
             raise ToolError(_closed_schema(db, params["schema"]))
-        return _with_glossary([], fragment, glossary) or [t("search.nothing", text=fragment)]
+        return _with_glossary([], fragment, glossary) or [NothingLine(t("search.nothing", text=fragment))]
     lines = []
     for row in rows[:limit]:
         schema_name, relation, kind, estimate, comment, column, data_type, not_null, column_comment = row
@@ -1353,7 +1363,8 @@ def _format_rows(names: list[str], rows: list[Sequence[Any]], *, more: bool, hea
     lines.extend(" | ".join(_cell(value) for value in row) for row in rows)
     if more and heavy:  # fewer rows than the limit allows: said, for the answer does not show why
         return [*lines, plural("rows.count", len(rows)) + "; " + t("rows.heavy", limit=f"{ROWS_BYTES // MIB} MiB")]
-    lines.append(plural("rows.more" if more else "rows.count", len(rows)))
+    line = plural("rows.more" if more else "rows.count", len(rows))
+    lines.append(line if more or rows else NothingLine(line))  # nothing came back: named by what it is
     return lines
 
 

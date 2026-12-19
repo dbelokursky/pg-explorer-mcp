@@ -39,7 +39,7 @@ from pg_explorer_mcp.stands import (
     StandError,
     Target,
 )
-from pg_explorer_mcp.tools import ALL_SCHEMAS_SQL, PROFILES, Tool, ToolError, build_tools
+from pg_explorer_mcp.tools import ALL_SCHEMAS_SQL, PROFILES, NothingLine, Tool, ToolError, build_tools
 from tests.helpers import ROOT, STANDS_ON, by_name, loaded, rpc, sections, write
 
 
@@ -951,11 +951,12 @@ def test_the_stand_argument_names_the_stands_of_the_registry(registry: Registry,
 
 def test_an_answer_without_rows_names_the_other_stands_that_have_the_schema(registry: Registry) -> None:
     pool = Pool(registry, {})
-    empty, found = ["id", "(0 rows)"], ["id", "1", "(1 row)"]
+    empty, found = ["id", NothingLine("(0 rows)")], ["id", "1", "(1 row)"]
     billing = registry.target("dev2", "billing")
     assert stand_tools._elsewhere(pool, billing, empty) == [
         "Schema billing is on dev1, ift1 as well; pass stands to ask up to 100 stands in one call."
     ]
+    assert stand_tools._elsewhere(pool, billing, ["id", "(0 rows)"]) == []  # wording alone is not the fact
     assert stand_tools._elsewhere(pool, billing, found) == []
     assert stand_tools._elsewhere(pool, registry.target("dev1", "shipping"), empty) == []  # on dev1 only
 
