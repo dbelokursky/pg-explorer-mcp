@@ -19,7 +19,16 @@ from typing import Any, Callable, Union
 
 from . import __version__, diagram, health, i18n, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
-from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows, quote_ident
+from .db import (
+    MIB,
+    ROWS_BYTES,
+    Database,
+    DatabaseUnavailableError,
+    QueryFailedError,
+    Rows,
+    quote_ident,
+    rows_of_call,
+)
 from .glossary import Glossary
 from .i18n import current, number, plural, t
 from .queries import SavedQueries
@@ -462,7 +471,10 @@ class Tool:
         """
         mark = self.query_log.start() if self.query_log else None
         try:
-            lines = self._run(arguments)
+            with rows_of_call(mark.call if mark is not None else None):
+                # The reads inside count as this call's own — the mark's line says them, not the
+                # pool's window — in the main thread and in every stand's thread alike.
+                lines = self._run(arguments)
         except SqlRejectedError as exc:
             self._log(mark, arguments, REFUSED, str(exc))
             raise ToolError(str(exc)) from exc

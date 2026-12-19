@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from .db import Settings
+from .db import Counters, Settings
 from .i18n import t
 
 log = logging.getLogger(__name__)
@@ -76,11 +76,17 @@ class LogSource(Protocol):
 
 @dataclass(frozen=True)
 class Mark:
-    """Where a tool call started: the clock and the database's counters."""
+    """Where a tool call started: the clock, the database's counters, and the call's own.
+
+    The call's own counters (set by the tool's call, carried into every stand's thread) are what
+    its line counts: the pool's running totals grow inside whatever call's window a late stand's
+    thread lands in, and that call's line must not count rows it never saw.
+    """
 
     started: float
     statements: int
     rows: int
+    call: Counters | None = None
 
 
 class QueryLog:
@@ -130,7 +136,7 @@ class QueryLog:
     def start(self) -> Mark:
         """The moment before a tool runs, to count its statements and rows after."""
         db = self._db
-        return Mark(time.monotonic(), db.statements_run if db else 0, db.rows_read if db else 0)
+        return Mark(time.monotonic(), db.statements_run if db else 0, db.rows_read if db else 0, Counters())
 
     def write(self, mark: Mark, tool: str, arguments: Any, outcome: str, message: str | None = None) -> None:
         """One line: the tool, its arguments, how it ended. Never raises on a tool's behalf."""
@@ -152,8 +158,10 @@ class QueryLog:
         }
         if message:
             entry["message"] = message
-        if db is not None and db.statements_run > mark.statements:
-            entry["rows"] = db.rows_read - mark.rows
+        if mark.call is not None and mark.call.statements:
+            # This call's own reads, not the pool's window: a late stand's thread of the call before
+            # lands in that window, and its rows are not this call's.
+            entry["rows"] = mark.call.rows
         entry["duration_ms"] = round((time.monotonic() - mark.started) * 1000, 1)
         try:
             # A lone surrogate in an argument (one half of a pair, sent by a client that splits it) is no text

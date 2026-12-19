@@ -650,8 +650,9 @@ class Pool:
     @property
     def settings(self) -> Settings | None:
         """The login in use: the query log names it."""
-        entry = self._open.get(self.current.name) if self.current else None
-        return entry.database.settings if entry else None
+        with self._lock:  # the retiring and the trimming of a call's threads change _open under it
+            entry = self._open.get(self.current.name) if self.current else None
+            return entry.database.settings if entry else None
 
     @property
     def current(self) -> Target | None:
