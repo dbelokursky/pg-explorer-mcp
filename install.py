@@ -264,17 +264,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _common_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--client", choices=list(clients.CLIENTS), default="gigacode", help=t("install.help.client"))
-    parser.add_argument("--print", action="store_true", help=t("install.help.print"))
-    parser.add_argument("--profile", choices=list(tools.PROFILES), help=t("install.help.profile"))
-    parser.add_argument("--lang", choices=i18n.LANGUAGES, help=t("install.help.lang"))
+def _common_options(parser: argparse.ArgumentParser, *, subcommand: bool = False) -> None:
+    # A subparser parses into a fresh namespace whose every key — the defaults included — is copied
+    # over the parent's, so the same defaults here would silently replace an option given before
+    # the command: `--client qwen import …` would end up `gigacode`. In a subcommand the options
+    # bring no default of their own (argparse.SUPPRESS keeps an unused key out of that namespace):
+    # what was given before the command survives, and the same option after the command still
+    # wins, as the nearer one.
+    absent: Any = argparse.SUPPRESS if subcommand else None
+    parser.add_argument(
+        "--client",
+        choices=list(clients.CLIENTS),
+        default="gigacode" if not subcommand else absent,
+        help=t("install.help.client"),
+    )
+    parser.add_argument(
+        "--print", action="store_true", default=False if not subcommand else absent, help=t("install.help.print")
+    )
+    parser.add_argument("--profile", choices=list(tools.PROFILES), default=absent, help=t("install.help.profile"))
+    parser.add_argument("--lang", choices=i18n.LANGUAGES, default=absent, help=t("install.help.lang"))
 
 
 def _commands(commands: Any) -> None:
     """The subcommands: import, export and password."""
     importer = commands.add_parser("import", help=t("install.help.import"), description=t("install.help.import"))
-    _common_options(importer)
+    _common_options(importer, subcommand=True)
     importer.add_argument("source", choices=("dbeaver", "datagrip", "pg-service"), help=t("install.help.source"))
     importer.add_argument("file", nargs="?", help=t("install.help.file"))
     importer.add_argument("--workspace", help=t("install.help.workspace"))
@@ -294,7 +308,8 @@ def _commands(commands: Any) -> None:
     exporter.add_argument("--workspace", help=t("install.help.workspace"))
     exporter.add_argument("--project", help=t("export.help.project", path=exports.default_project(shell_env())))
     exporter.add_argument("--editor", choices=list(exports.EDITORS), default="vscode", help=t("export.help.editor"))
-    exporter.add_argument("--lang", choices=i18n.LANGUAGES, help=t("install.help.lang"))
+    # No default of its own, as in _common_options: --lang given before the command survives it.
+    exporter.add_argument("--lang", choices=i18n.LANGUAGES, default=argparse.SUPPRESS, help=t("install.help.lang"))
     secret = commands.add_parser("password", help=t("install.help.password"), description=t("install.help.password"))
     secret.add_argument("--host", help=t("install.help.host"))
     secret.add_argument("--port", help=t("install.help.port"))
@@ -304,8 +319,8 @@ def _commands(commands: Any) -> None:
     secret.add_argument("--schema", help=t("install.help.schema"))
     secret.add_argument("--move", action="store_true", help=t("install.help.move"))
     secret.add_argument(
-        "--lang", choices=i18n.LANGUAGES, help=t("install.help.lang")
-    )  # after the subcommand, as everywhere
+        "--lang", choices=i18n.LANGUAGES, default=argparse.SUPPRESS, help=t("install.help.lang")
+    )  # no default of its own, as in _common_options: --lang given before the command survives it
 
 
 def import_command(args: argparse.Namespace, language: str) -> int:
