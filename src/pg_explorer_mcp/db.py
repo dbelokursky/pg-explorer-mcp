@@ -365,10 +365,13 @@ class Database:
         One skeleton for query and _read: the session for one transaction (_turn), BEGIN with the limits
         of the call and ROLLBACK whatever happened in between, and what a failure means. A statement the
         server rejects is QueryFailedError, and so is a statement the driver could not encode in UTF-8: that
-        session is closed, not rolled back (see below). A connection that drops is closed and the statement
-        runs once more on a new session, as a pooler may have taken the old one between two calls; a second
-        drop is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
-        the attempts: its failures are already DatabaseUnavailableError, with every host that was tried.
+        session is closed, not rolled back (see below). A rollback of its own that fails — a backend killed
+        in that exact moment, a connection dropped — is neither: what body read is returned as it was, and
+        the session is closed, for a transaction left open in it would hand the next call a stale snapshot.
+        A connection that drops is closed and the statement runs once more on a new session, as a pooler
+        may have taken the old one between two calls; a second drop is DatabaseUnavailableError: the host is
+        not to be relied on now. Opening the session is outside the attempts: its failures are already
+        DatabaseUnavailableError, with every host that was tried.
         """
         with self._turn():
             for attempt in (1, 2):
@@ -376,7 +379,7 @@ class Database:
                 try:
                     conn.execute_simple(transaction_start(self.settings))
                     try:
-                        return body(conn)
+                        result = body(conn)
                     except UnicodeEncodeError as exc:
                         # A lone surrogate in a name or a value of the statement. Not all of it stayed in: with a
                         # parameter the driver sends Parse and Describe before it fails on the value, and the
@@ -387,7 +390,14 @@ class Database:
                         _unencodable(exc)
                     finally:
                         if self._conn is conn:  # else the handler above closed it: there is nothing to roll back
-                            conn.execute_simple("ROLLBACK")
+                            try:
+                                conn.execute_simple("ROLLBACK")
+                            except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError):
+                                # What the statement did is already answered for, one way or the other; the
+                                # rollback failing is not another verdict on it. The session cannot run another
+                                # transaction on top of the one still open, so it is closed.
+                                self.close()
+                    return result
                 except pg8000.exceptions.DatabaseError as exc:
                     raise _query_failed(exc) from exc
                 except UnicodeEncodeError as exc:
