@@ -41,9 +41,23 @@ def test_permission_failure_keeps_other_checks_and_does_not_leak_error_details()
     assert "shop.t4" in text
     assert "shop.t5" not in text
     assert "more exist" in text
-    assert len(db.calls) == len(health.SECTIONS)
-    assert all(call["schema"] == "shop" and call["schemas"] == ["shop", "billing"] for call in db.calls[1:])
+    assert len(db.calls) == len(health.SECTIONS) + 1  # the superuser question asks first, unscoped
+    assert all(call["schema"] == "shop" and call["schemas"] == ["shop", "billing"] for call in db.calls[2:])
     assert database_module.deadline() is None
+
+
+def test_a_superuser_role_is_warned_of_before_the_checks() -> None:
+    """The read-only role of docs/role.sql is the first layer of the defence (ADR 0002): the health of a
+    database the agent reached as a superuser says so, before it speaks of sequences and sizes."""
+
+    class AsRoot(Evidence):
+        def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
+            if sql == "SELECT current_setting('is_superuser')":
+                return [("on",)]
+            return super().query(sql, **params)
+
+    assert "connects as a superuser" in "\n".join(db_health(AsRoot()))
+    assert "connects as a superuser" not in "\n".join(db_health(Evidence()))
 
 
 @pytest.mark.parametrize(
@@ -55,7 +69,7 @@ def test_interruption_keeps_partial_evidence_and_marks_remaining_checks(failure:
     text = "\n".join(db_health(db))
     assert message in text
     assert "remaining checks" in text
-    assert len(db.calls) == 2
+    assert len(db.calls) == 3  # the superuser question, then the intro and the check that broke
     assert "secret-host" not in text
     assert database_module.deadline() is None
 

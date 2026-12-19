@@ -27,6 +27,10 @@ EN: dict[str, str] = {
         "limits: read only = {read_only}, statement timeout = {timeout}, list_tables returns at most "
         "{tables} entries, answers are cut at {budget} characters"
     ),
+    "status.superuser": (
+        "warning: the role connects as a superuser. Give the agent the read-only role of docs/role.sql "
+        "instead: for a superuser, READ ONLY is not the boundary it is for an ordinary role"
+    ),
     # Passwords: the store of the system, and where a password came from (passwords.py, ADR 0012).
     "status.password_store": "password store: {store}",
     "status.password_store_off": "password store: off ({variable})",
@@ -161,6 +165,10 @@ RU: dict[str, str] = {
     "status.limits": (
         "лимиты: только чтение = {read_only}, таймаут запроса = {timeout}, list_tables возвращает не больше "
         "{tables} записей, ответы обрезаются до {budget} символов"
+    ),
+    "status.superuser": (
+        "предупреждение: роль подключается как суперпользователь. Дайте агенту роль только для чтения "
+        "из docs/role.sql: для суперпользователя READ ONLY — не та граница, что для обычной роли"
     ),
     "status.password_store": "хранилище паролей: {store}",
     "status.password_store_off": "хранилище паролей: выключено ({variable})",

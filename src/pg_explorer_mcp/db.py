@@ -375,12 +375,13 @@ class Database:
             mine.count(rows)
 
     def server_info(self) -> dict[str, str]:
-        """Database, role, version, read-only flag and statement timeout, as status shows them."""
+        """Database, role, version, read-only flag, statement timeout and superuserness, as status shows them."""
         row = self.query(
             "SELECT current_database(), current_user, current_setting('server_version'), "
-            "current_setting('transaction_read_only'), current_setting('statement_timeout')"
+            "current_setting('transaction_read_only'), current_setting('statement_timeout'), "
+            "current_setting('is_superuser')"
         )[0]
-        keys = ("database", "user", "server_version", "read_only", "statement_timeout")
+        keys = ("database", "user", "server_version", "read_only", "statement_timeout", "is_superuser")
         return {key: str(value) for key, value in zip(keys, row)}
 
     def close(self) -> None:
