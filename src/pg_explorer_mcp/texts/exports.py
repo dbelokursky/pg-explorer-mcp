@@ -33,6 +33,10 @@ EN: dict[str, str] = {
     "export.not_json": (
         "{path} is not plain JSON (comments?), so it is left alone. Merge this into it by hand:\n{snippet}"
     ),
+    "export.ours_not_json": (
+        "{path} is not plain JSON, so it is left alone. The file is this tool's own export for DBeaver: "
+        "fix or remove it by hand."
+    ),
     "export.not_a_list": "{setting} in the editor's settings is not a list. Nothing was changed.",
     "export.preview.one": "{tool}: {count} connection ({stands}) goes into:",
     "export.preview.other": "{tool}: {count} connections ({stands}) go into:",
@@ -111,6 +115,10 @@ RU: dict[str, str] = {
     "export.unreadable": "не удалось прочитать {path}: {error}. Ничего не изменено.",
     "export.not_json": (
         "{path} — не чистый JSON (комментарии?), поэтому файл не тронут. Добавьте это в него вручную:\n{snippet}"
+    ),
+    "export.ours_not_json": (
+        "{path} — не чистый JSON, поэтому файл не тронут. Это собственный файл нашей выгрузки для DBeaver: "
+        "поправьте или удалите его вручную."
     ),
     "export.not_a_list": "{setting} в настройках редактора — не список. Ничего не изменено.",
     "export.preview.one": "{tool}: {count} подключение ({stands}) попадёт в:",

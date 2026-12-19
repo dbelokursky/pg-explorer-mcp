@@ -95,6 +95,15 @@ class TestDBeaver:
         assert export.items == [BILLING]
         assert export.files[0][0] == tmp_path / exports.DBEAVER_FILE
 
+    def test_a_broken_file_of_our_own_is_refused_rather_than_replaced(self, tmp_path: Path) -> None:
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {}, {})
+        broken = folder / exports.DBEAVER_FILE
+        broken.write_text("{oops", encoding="utf-8")
+        with pytest.raises(ExportRefusedError) as exc:
+            exports.prepare("dbeaver", [BILLING], {}, tmp_path, workspace=folder)
+        assert str(broken) in str(exc.value)
+        assert broken.read_text(encoding="utf-8") == "{oops"
+
     def test_dbeaver_needs_its_folder(self, tmp_path: Path) -> None:
         with pytest.raises(ExportRefusedError, match="is not a folder"):
             exports.prepare("dbeaver", ITEMS, {}, tmp_path, workspace=tmp_path / "missing")
