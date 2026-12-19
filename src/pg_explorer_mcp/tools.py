@@ -280,6 +280,10 @@ LIST_TABLES_SQL = (
 ALL_SCHEMAS_SQL = "SELECT DISTINCT n.nspname" + _READABLE_RELATIONS + "ORDER BY 1"
 SCHEMAS_SQL = ALL_SCHEMAS_SQL + "\nLIMIT 50"
 
+# Whether this one schema is readable, whatever the database holds beside it: the list above is cut at
+# fifty, and a schema past the cut is as readable as one before it, not closed to the role.
+SCHEMA_READABLE_SQL = "SELECT 1" + _READABLE_RELATIONS + "  AND n.nspname = CAST(:schema AS text)\nLIMIT 1"
+
 # Whether a schema holds a table or view at all, readable or not. One that holds none was guessed,
 # "public" most often; one whose tables the role cannot read was not, and it is refused as before.
 SCHEMA_HOLDS_RELATIONS_SQL = """
@@ -831,13 +835,15 @@ def search_schema(
     else:
         rows = db.query(SEARCH_IN_SCHEMAS_SQL, schemas=list(schemas), **params)
     if not rows:
-        if schemas is None and params["schema"] is not None:
-            visible = [row[0] for row in db.query(SCHEMAS_SQL)]
-            if params["schema"] not in visible:
-                if _guessed(db, params["schema"]):  # "public" most often: the other schemas answer the question
-                    lead = t("search.guessed_schema", schema=params["schema"])
-                    return [lead, *search_schema(db, fragment, None, limit=limit, glossary=glossary)]
-                raise ToolError(_closed_schema(db, params["schema"], visible))
+        if (
+            schemas is None
+            and params["schema"] is not None
+            and not db.query(SCHEMA_READABLE_SQL, schema=params["schema"])
+        ):
+            if _guessed(db, params["schema"]):  # "public" most often: the other schemas answer the question
+                lead = t("search.guessed_schema", schema=params["schema"])
+                return [lead, *search_schema(db, fragment, None, limit=limit, glossary=glossary)]
+            raise ToolError(_closed_schema(db, params["schema"]))
         return _with_glossary([], fragment, glossary) or [t("search.nothing", text=fragment)]
     lines = []
     for row in rows[:limit]:
@@ -903,12 +909,14 @@ def _no_tables(db: Database) -> str:
     return t("error.no_tables")
 
 
-def _closed_schema(db: Database, schema: str, visible: Sequence[str] | None = None) -> str:
+def _closed_schema(db: Database, schema: str) -> str:
     """Why a schema that holds tables shows none: the tools leave system schemas out, or the role reads none.
 
-    Said plainly, so that a model answers "no access to hr" rather than "hr has no tables".
+    Said plainly, so that a model answers "no access to hr" rather than "hr has no tables". The
+    readable schemas it names are a hint for the model, cut as every list is — the verdict itself
+    comes from SCHEMA_READABLE_SQL, one schema at a time.
     """
-    names = [row[0] for row in db.query(SCHEMAS_SQL)] if visible is None else visible
+    names = [row[0] for row in db.query(SCHEMAS_SQL)]
     key = "error.system_schema" if _system(schema) else "error.no_tables_in_schema"
     return t(key, schema=schema, visible=", ".join(names) or t("error.none"))
 
