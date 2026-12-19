@@ -50,11 +50,18 @@ class TestSettings:
 
     @pytest.mark.parametrize(
         ("socket_s", "statement_ms", "expected"),
-        [("10", "5000", 10), ("10", "60000", 65), ("0", "5000", 30), ("30", "0", 30)],
+        [("10", "5000", 10), ("10", "60000", 65), ("0", "5000", 30), ("30", "0", 30), ("3", "0", 3)],
     )
     def test_the_socket_outwaits_the_statement_timeout(self, socket_s: str, statement_ms: str, expected: int) -> None:
         s = settings(PG_EXPLORER_MCP_SOCKET_TIMEOUT_S=socket_s, PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS=statement_ms)
         assert db.socket_timeout(s) == expected
+
+    def test_a_statement_without_a_limit_is_not_cut_by_the_grace_of_one(self) -> None:
+        """PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS=0 is no limit, as in PostgreSQL: the socket waits its own
+        seconds, not five of grace — a cut there ends as a host-down lie over a statement that ran."""
+        s = settings(PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS="0")
+        assert db.socket_timeout(s) == 30
+        assert "SET LOCAL statement_timeout = 0" in db.transaction_start(s)  # said outright: no limit
 
     def test_connecting_waits_only_its_own_timeout(self) -> None:
         s = settings(PG_EXPLORER_MCP_SOCKET_TIMEOUT_S="1", PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS="5000")

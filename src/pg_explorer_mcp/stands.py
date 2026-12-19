@@ -688,9 +688,12 @@ class Pool:
         return seconds if seconds is not None and seconds > 0 else DEFAULT_SOCKET_TIMEOUT_S
 
     def statement_timeout(self, target: Target) -> int:
-        """Seconds a statement on the target may run before PostgreSQL stops it, rounded up."""
+        """Seconds a statement on the target may run before PostgreSQL stops it, rounded up.
+
+        Zero is a statement without a limit, as the session reads it too — not the default.
+        """
         found = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS")
-        milliseconds = found if found is not None and found > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
+        milliseconds = found if found is not None and found >= 0 else DEFAULT_STATEMENT_TIMEOUT_MS
         return -(-milliseconds // 1000)
 
 
