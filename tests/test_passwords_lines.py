@@ -54,9 +54,7 @@ class TestLines:
     def test_merged_puts_a_new_login_in_front_of_a_wildcard_that_would_beat_it(self) -> None:
         # libpq takes the first line that fits, so a line appended after "*:*:*:*" would never be
         # used, whatever the command that wrote it says.
-        out = passwords.merged(
-            ["# mine", "*:*:*:*:old"], {("dev7-db", "5432", "orders", "billing"): "s3cret"}
-        )
+        out = passwords.merged(["# mine", "*:*:*:*:old"], {("dev7-db", "5432", "orders", "billing"): "s3cret"})
         assert out == ["# mine", "dev7-db:5432:orders:billing:s3cret", "*:*:*:*:old"]
 
     def test_merged_moves_the_line_of_a_login_that_stood_below_its_winner(self) -> None:
