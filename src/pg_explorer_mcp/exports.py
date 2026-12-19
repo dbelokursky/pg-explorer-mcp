@@ -733,22 +733,34 @@ def write(export: Export) -> list[str]:
     return [*lines, export.next_step]
 
 
+def _children(folder: Path) -> list[Path]:
+    """The folder's children, none when the folder cannot be walked: a locked folder is as good as absent.
+
+    A corporate profile or a folder a sync tool holds can deny the listing; the tool behind it is
+    simply not offered, rather than a traceback ending the command.
+    """
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def installed(env: Mapping[str, str], home: Path) -> list[tuple[str, str]]:
     """The tools that seem to be here, as (tool, editor); the editor is set for the VS Code extensions only."""
     found: list[tuple[str, str]] = []
     if dbeaver_workspace(env, home) is not None:
         found.append(("dbeaver", ""))
     jetbrains = app_data(env, home) / "JetBrains"
-    if jetbrains.is_dir() and any(child.name.startswith(JETBRAINS_DATABASE_IDES) for child in jetbrains.iterdir()):
+    if any(child.name.startswith(JETBRAINS_DATABASE_IDES) for child in _children(jetbrains)):
         found.append(("datagrip", ""))
-    if (home / ".pgadmin").is_dir() or (app_data(env, home) / "pgAdmin").is_dir():
+    if (home / ".pgadmin").is_dir() or (app_data(env, home) / "pgadmin").is_dir():
         found.append(("pgadmin", ""))
     if shutil.which("psql") or shutil.which("pgcli"):
         found.append(("pg-service", ""))
     for tool, prefix in EXTENSIONS.items():
         for editor, folder in EXTENSION_FOLDERS.items():
             extensions = home / folder / "extensions"
-            if extensions.is_dir() and any(child.name.startswith(prefix) for child in extensions.iterdir()):
+            if any(child.name.startswith(prefix) for child in _children(extensions)):
                 found.append((tool, editor))
                 break
     return found

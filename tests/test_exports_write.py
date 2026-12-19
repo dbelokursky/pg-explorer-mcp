@@ -170,3 +170,14 @@ def test_the_tools_are_told_by_their_folders_and_programs(home: Path, monkeypatc
         "vscode-pgsql",
         "sqltools",
     ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="permission bits are a POSIX thing")
+def test_a_folder_that_cannot_be_walked_counts_as_absent(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A corporate profile can deny the listing: the tool behind the folder is not offered, and no traceback
+    ends the command that asks what is installed."""
+    monkeypatch.setattr(shutil, "which", lambda name: None)  # noqa: ARG005
+    (home / ".cursor" / "extensions" / "mtxr.sqltools-0.28.4").mkdir(parents=True)
+    (home / ".vscode" / "extensions" / "ms-ossdata.vscode-pgsql-1.4.0").mkdir(parents=True)
+    (home / ".vscode" / "extensions").chmod(0o000)
+    assert exports.installed({}, home) == [("sqltools", "cursor")]
