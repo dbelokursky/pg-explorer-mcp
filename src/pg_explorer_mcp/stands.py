@@ -27,9 +27,8 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from . import environment, passwords
+from . import passwords
 from .db import (
-    DEFAULT_STATEMENT_TIMEOUT_MS,
     Counters,
     Database,
     OverdueError,
@@ -687,23 +686,9 @@ class Pool:
             self.call.answered(late, outcome)
 
     def forget(self) -> None:
-        """Forget the previous call, so that the query log describes this one only."""
+        """Forget the previous call, so the query log describes this one only."""
         with self._lock:
             self.call = Call()
-
-    def connect_timeout(self, target: Target) -> int:
-        """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
-        seconds = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_SOCKET_TIMEOUT_S")
-        return seconds if seconds is not None and seconds > 0 else DEFAULT_SOCKET_TIMEOUT_S
-
-    def statement_timeout(self, target: Target) -> int:
-        """Seconds a statement on the target may run before PostgreSQL stops it, rounded up.
-
-        Zero is a statement without a limit, as the session reads it too — not the default.
-        """
-        found = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS")
-        milliseconds = found if found is not None and found >= 0 else DEFAULT_STATEMENT_TIMEOUT_MS
-        return -(-milliseconds // 1000)
 
 
 def names_several(text: str) -> bool:
