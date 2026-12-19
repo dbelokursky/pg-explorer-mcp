@@ -113,3 +113,12 @@ def test_a_new_run_cancels_the_one_it_supersedes(name: str) -> None:
     is its own group, as tests.yml's night run is."""
     assert "cancel-in-progress: true" in text(name)
     assert "github.event_name == 'schedule' && 'night'" in text(name)
+
+
+def test_the_windows_leg_measures_the_coverage_of_its_own_code() -> None:
+    """dpapi.py ran in no leg that measured anything: the number CI showed never saw it. The Windows
+    leg now measures without a gate of its own — no single-platform leg could hold the whole project
+    to 95 — and the report goes out beside the Linux one."""
+    windows = job("windows-integration")
+    assert "--cov --cov-report=xml --cov-fail-under=0" in windows
+    assert "name: coverage-windows" in windows
