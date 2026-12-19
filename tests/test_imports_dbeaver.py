@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -88,6 +89,34 @@ class TestDBeaver:
         assert found["IFT-Caldera"].address == "h1:6544,h2:6544"
         assert (found["mixed"].host, found["mixed"].port) == ("h5,h6", "6544,6545")
         assert (found["shared port"].host, found["shared port"].port) == ("h7,h8", "6544")
+
+    def test_a_bare_ipv6_host_is_one_host_not_a_host_and_a_port(self, tmp_path: Path) -> None:
+        """DBeaver keeps an IPv6 address in the host field bare (brackets are the URL's business), and libpq
+        takes it bare: the colons are the address's own, not the one a port would stand behind."""
+        loopback = postgres("loopback", "::1", "orders")
+        loopback["configuration"] = {
+            "host": "::1",
+            "port": "5432",
+            "database": "orders",
+            "url": "jdbc:postgresql://[::1]:5432/orders",
+        }
+        full = postgres("full", "2001:db8::1", "orders", port="5433")
+        full["configuration"] = {
+            "host": "2001:db8::1",
+            "port": "5433",
+            "database": "orders",
+            "url": "jdbc:postgresql://[2001:db8::1]:5433/orders",
+        }
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {"pg-1": loopback, "pg-2": full}, {})
+        found = {c.name: c for c in read_dbeaver(folder)}
+        assert (found["loopback"].host, found["loopback"].port) == ("::1", "5432")
+        assert (found["full"].host, found["full"].port) == ("2001:db8::1", "5433")
+
+    def test_a_data_sources_file_saved_with_a_bom_is_read_as_the_json_it_is(self, tmp_path: Path) -> None:
+        """PowerShell and half the editors of Windows write UTF-8 with a BOM: plain JSON all the same."""
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {}, {})
+        (folder / "data-sources.json").write_bytes(json.dumps({"folders": {}, "connections": {}}).encode("utf-8-sig"))
+        assert read_dbeaver(folder) == []
 
     @pytest.mark.parametrize(
         ("in_url", "database"),

@@ -518,7 +518,8 @@ def read_settings(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return {}
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig, not utf-8: a file an editor of Windows saved with a BOM is plain JSON all the same.
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         raise ExportRefusedError(t("export.unreadable", path=path, error=exc)) from exc
     if not text.strip():
@@ -597,7 +598,7 @@ def prepare(
         passfile = str(Path(pgpass_path(env)).expanduser().resolve())
         servers = registry_files(env)[0].parent / "pgadmin-servers.json"
         next_step = t(NEXT[tool], path=servers, passfile=passfile)
-        return Export(tool, list(items), [(servers, pgadmin(items, passfile))], next_step)
+        return Export(tool, list(items), [(servers, pgadmin(items, passfile))], next_step, _one_port_notes(items))
     if tool == "pg-service":
         return _service_export(items, env)
     return _editor_export(tool, items, env, home, editor)
@@ -616,7 +617,12 @@ def _dbeaver_export(items: Sequence[Connection], env: Mapping[str, str], home: P
     fresh = not_in_dbeaver(items, in_dbeaver(folder))
     notes = [t("export.present_dbeaver", count=len(items) - len(fresh))] if len(fresh) < len(items) else []
     path = folder / DBEAVER_FILE
-    files = [(path, dbeaver(fresh, read_settings(path)))] if fresh else []
+    settings = read_settings(path)
+    if settings is None:
+        # The file is ours to rewrite, but one that cannot be read is not ours to judge: as the settings of
+        # an editor, it is left alone rather than replaced by a fresh one without what it held.
+        raise ExportRefusedError(t("export.ours_not_json", path=path))
+    files = [(path, dbeaver(fresh, settings))] if fresh else []
     return Export("dbeaver", fresh, files, t(NEXT["dbeaver"]), notes)
 
 
@@ -652,7 +658,26 @@ def _editor_export(tool: str, items: Sequence[Connection], env: Mapping[str, str
         snippet = json.dumps(change(items, {}), indent=4, ensure_ascii=False)
         raise ExportRefusedError(t("export.not_json", path=path, snippet=snippet))
     text = json.dumps(change(items, settings), indent=4, ensure_ascii=False) + "\n"
-    return Export(tool, list(items), [(path, text)], t(NEXT[tool]))
+    notes = _sqltools_notes(items) if tool == "sqltools" else _one_port_notes(items)
+    return Export(tool, list(items), [(path, text)], t(NEXT[tool]), notes)
+
+
+def _one_port_notes(items: Sequence[Connection]) -> list[str]:
+    """What one_port could not keep whole, for the preview: the tool's Port field takes one number."""
+    lost = [item for item in items if len({port for _, port in item.hosts}) > 1]
+    return [t("export.one_port_lost", count=len(lost))] if lost else []
+
+
+def _sqltools_notes(items: Sequence[Connection]) -> list[str]:
+    """What SQLTools cannot take along, for the preview: node-postgres has one host and no sslmode."""
+    notes = []
+    many = [item for item in items if len(item.hosts) > 1]
+    if many:
+        notes.append(t("export.sqltools_first_host", count=len(many)))
+    plain = [item for item in items if not item.sslmode]
+    if plain:
+        notes.append(t("export.sqltools_no_tls", count=len(plain)))
+    return notes
 
 
 def editor_settings(env: Mapping[str, str], home: Path, editor: str) -> Path:
@@ -708,22 +733,34 @@ def write(export: Export) -> list[str]:
     return [*lines, export.next_step]
 
 
+def _children(folder: Path) -> list[Path]:
+    """The folder's children, none when the folder cannot be walked: a locked folder is as good as absent.
+
+    A corporate profile or a folder a sync tool holds can deny the listing; the tool behind it is
+    simply not offered, rather than a traceback ending the command.
+    """
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def installed(env: Mapping[str, str], home: Path) -> list[tuple[str, str]]:
     """The tools that seem to be here, as (tool, editor); the editor is set for the VS Code extensions only."""
     found: list[tuple[str, str]] = []
     if dbeaver_workspace(env, home) is not None:
         found.append(("dbeaver", ""))
     jetbrains = app_data(env, home) / "JetBrains"
-    if jetbrains.is_dir() and any(child.name.startswith(JETBRAINS_DATABASE_IDES) for child in jetbrains.iterdir()):
+    if any(child.name.startswith(JETBRAINS_DATABASE_IDES) for child in _children(jetbrains)):
         found.append(("datagrip", ""))
-    if (home / ".pgadmin").is_dir() or (app_data(env, home) / "pgAdmin").is_dir():
+    if (home / ".pgadmin").is_dir() or (app_data(env, home) / "pgadmin").is_dir():
         found.append(("pgadmin", ""))
     if shutil.which("psql") or shutil.which("pgcli"):
         found.append(("pg-service", ""))
     for tool, prefix in EXTENSIONS.items():
         for editor, folder in EXTENSION_FOLDERS.items():
             extensions = home / folder / "extensions"
-            if extensions.is_dir() and any(child.name.startswith(prefix) for child in extensions.iterdir()):
+            if any(child.name.startswith(prefix) for child in _children(extensions)):
                 found.append((tool, editor))
                 break
     return found

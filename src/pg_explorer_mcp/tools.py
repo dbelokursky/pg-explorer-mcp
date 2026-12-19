@@ -19,7 +19,16 @@ from typing import Any, Callable, Union
 
 from . import __version__, diagram, health, i18n, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
-from .db import MIB, ROWS_BYTES, Database, DatabaseUnavailableError, QueryFailedError, Rows, quote_ident
+from .db import (
+    MIB,
+    ROWS_BYTES,
+    Database,
+    DatabaseUnavailableError,
+    QueryFailedError,
+    Rows,
+    quote_ident,
+    rows_of_call,
+)
 from .glossary import Glossary
 from .i18n import current, number, plural, t
 from .queries import SavedQueries
@@ -62,11 +71,22 @@ PROFILES: dict[str, tuple[str, ...]] = {
         "explain_query",
         "run_select",
         "run_saved_query",
+        "top_queries",
     ),
 }
 DEFAULT_PROFILE = "explore"
 DEFAULT_NAME = "pg"  # the entry install.py writes; further databases are pg-<name>
 STRICTEST_PROFILE = "schema"
+
+
+class NothingLine(str):
+    """The line an answer with nothing in it ends with, as search_schema and run_select write them.
+
+    A call over several stands folds the stands that answered with nothing into one line; it tells
+    them by what the line is, not by what it says: the wording may change, the fact may not. To
+    everything else — the joining, the comparing, the wire — it is the line it carries.
+    """
+
 
 # What each tool is called and says of itself, the same whichever entry offers it: the single database's
 # or the stands' (ADR 0006: a tool keeps its name and its meaning). The numbers in a description are the
@@ -98,6 +118,7 @@ TOOL_TEXTS: dict[str, tuple[str, Callable[..., str]]] = {
         "tool.run_saved_query.title",
         lambda: t("tool.run_saved_query.description", limit=RUN_SELECT_LIMIT),
     ),
+    "top_queries": ("tool.top_queries.title", lambda: t("tool.top_queries.description", limit=TOP_QUERIES_LIMIT)),
 }
 
 
@@ -110,9 +131,46 @@ def tool_text(name: str, **options: Any) -> dict[str, Any]:
     return {"title": t(title), "description": describe(**options)}
 
 
-def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str, ...]:
+def offered_tools(names: Sequence[str], saved: SavedQueries | None, *, top_queries: bool = False) -> tuple[str, ...]:
     """The tools status names: a profile's conditional tool counts only when it is configured."""
-    return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+    return tuple(
+        name
+        for name in names
+        if (name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+        and (name != "top_queries" or top_queries)
+    )
+
+
+def make_server(
+    install_dir: str,
+    names: Sequence[str],
+    *,
+    budget: int,
+    profile: str,
+    warnings: Sequence[str],
+    query_log: QueryLog,
+    name: str = DEFAULT_NAME,
+    glossary: Glossary | None = None,
+    saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
+) -> Server:
+    """The Server both entry points build the same way: one place for a field it gains tomorrow.
+
+    Each builder (build_tools, build_stand_tools) makes one from its keyword arguments, and status,
+    stand_status and the builders of their lines take it where the eight facts used to travel
+    through every signature. offered are the tools status names, as the builder offered them.
+    """
+    return Server(
+        install_dir,
+        offered=offered_tools(names, saved, top_queries=top_queries_offered),
+        name=name,
+        budget=budget,
+        profile=profile,
+        warnings=warnings,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+    )
 
 
 @dataclass(frozen=True)
@@ -183,6 +241,68 @@ def saved_query_tool(
     ]
 
 
+def top_queries_tool(
+    *,
+    offered: bool,
+    properties: dict[str, Any],
+    handle: Callable[[dict[str, Any]], Answer],
+) -> list[Tool]:
+    """top_queries when the environment asked for it, nothing when it did not (ADR 0014).
+
+    The view's query texts are other sessions' work, so the tool is the profile's and the flag's
+    both: an analyst entry with PG_EXPLORER_MCP_TOP_QUERIES set.
+    """
+    if not offered:
+        return []
+    return [
+        Tool(
+            name="top_queries",
+            **tool_text("top_queries"),
+            properties=properties,
+            handler=handle,
+        )
+    ]
+
+
+TOP_QUERIES_LIMIT = 20
+QUERY_TEXT_LIMIT = 120  # a normalized query's text: enough to know it, not to drown the answer
+
+
+def top_queries(db: Database, limit: Any = None) -> list[str]:
+    """The database's heaviest queries by total time, from pg_stat_statements (ADR 0014).
+
+    The texts are normalized — no literals — and still other sessions' work: the tool answers only
+    where the flag asked for it and the role can read the view. A database without the extension,
+    or a role without the grant, is answered with what to do, not with a SQLSTATE.
+    """
+    count = _whole_number(limit, "limit", TOP_QUERIES_LIMIT, 1, TOP_QUERIES_LIMIT)
+    try:
+        rows = db.query(
+            "SELECT query, calls, total_exec_time, mean_exec_time, rows "
+            "FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT :limit",
+            limit=count,
+        )
+    except QueryFailedError as exc:
+        if exc.code == "42P01":
+            raise ToolError(t("top.not_installed")) from exc
+        if exc.code == "42501":
+            raise ToolError(t("top.no_grant")) from exc
+        raise
+    lines = [t("top.intro", limit=count)]
+    for text, calls, total, mean, returned in rows:
+        lines.append(
+            t(
+                "top.line",
+                calls=f"{calls:,}",
+                total=f"{float(total):,.1f}",
+                mean=f"{float(mean):,.2f}",
+                rows=f"{returned:,}",
+                query=shorten(str(text).strip(), QUERY_TEXT_LIMIT).replace("\n", " "),
+            )
+        )
+    return lines
+
+
 def finish(tools: list[Tool], names: Sequence[str], *, budget: int, query_log: QueryLog, **extra: Any) -> list[Tool]:
     """The tools the profile names, in the order they were built, each with the budget, the query log and the rest."""
     present = [tool for tool in tools if tool.name in names]
@@ -214,13 +334,13 @@ def database_of(value: Any) -> str | None:
     return value.strip() or None
 
 
-def limit_property() -> dict[str, Any]:
-    """The limit argument of sample_rows: from one row to the most the tool shows."""
+def limit_property(limit: int = SAMPLE_ROWS_LIMIT, default: int = SAMPLE_ROWS_DEFAULT) -> dict[str, Any]:
+    """A limit argument, from one row to the most the tool shows; sample_rows' unless told its own."""
     return {
         "type": "integer",
         "minimum": 1,
-        "maximum": SAMPLE_ROWS_LIMIT,
-        "description": t("argument.limit", limit=SAMPLE_ROWS_LIMIT, default=SAMPLE_ROWS_DEFAULT),
+        "maximum": limit,
+        "description": t("argument.limit", limit=limit, default=default),
     }
 
 
@@ -279,6 +399,10 @@ LIST_TABLES_SQL = (
 
 ALL_SCHEMAS_SQL = "SELECT DISTINCT n.nspname" + _READABLE_RELATIONS + "ORDER BY 1"
 SCHEMAS_SQL = ALL_SCHEMAS_SQL + "\nLIMIT 50"
+
+# Whether this one schema is readable, whatever the database holds beside it: the list above is cut at
+# fifty, and a schema past the cut is as readable as one before it, not closed to the role.
+SCHEMA_READABLE_SQL = "SELECT 1" + _READABLE_RELATIONS + "  AND n.nspname = CAST(:schema AS text)\nLIMIT 1"
 
 # Whether a schema holds a table or view at all, readable or not. One that holds none was guessed,
 # "public" most often; one whose tables the role cannot read was not, and it is refused as before.
@@ -458,7 +582,10 @@ class Tool:
         """
         mark = self.query_log.start() if self.query_log else None
         try:
-            lines = self._run(arguments)
+            with rows_of_call(mark.call if mark is not None else None):
+                # The reads inside count as this call's own — the mark's line says them, not the
+                # pool's window — in the main thread and in every stand's thread alike.
+                lines = self._run(arguments)
         except SqlRejectedError as exc:
             self._log(mark, arguments, REFUSED, str(exc))
             raise ToolError(str(exc)) from exc
@@ -529,21 +656,22 @@ def build_tools(
     name: str = DEFAULT_NAME,
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
 ) -> list[Tool]:
     """The tools of this profile, described in the current language, all writing to one query log."""
     query_log = query_log or QueryLog(None)
     names = PROFILES[profile]
-    # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    server = Server(
+    server = make_server(
         install_dir,
-        offered=offered_tools(names, saved),
-        name=name,
+        names,
         budget=budget,
         profile=profile,
         warnings=warnings,
         query_log=query_log,
+        name=name,
         glossary=glossary,
         saved=saved,
+        top_queries_offered=top_queries_offered,
     )
     analyze = profile == "analyst"
     table = argument("table")
@@ -623,6 +751,11 @@ def build_tools(
             properties={"query": query},
             required=("query",),
             handler=lambda args: run_select(db, args.get("query")),
+        ),
+        *top_queries_tool(
+            offered=top_queries_offered,
+            properties={"limit": limit_property(TOP_QUERIES_LIMIT)},
+            handle=lambda args: top_queries(db, args.get("limit")),
         ),
         *saved_query_tool(
             saved,
@@ -716,7 +849,7 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
     The first survives the cut of a small answer budget (budget.Keep): it is what the answer is asked for,
     and install.py reads it to tell whether the server is ready (ready, below).
     """
-    return [
+    lines = [
         Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"])),
         t(
             "status.limits",
@@ -726,6 +859,11 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
             budget=budget,
         ),
     ]
+    if info.get("is_superuser") == "on":
+        # The read-only role of docs/role.sql is the first layer of the defence (ADR 0002); a superuser
+        # says it is not there, whatever the two layers below still hold.
+        lines.append(t("status.superuser"))
+    return lines
 
 
 def ready(status: str) -> bool:
@@ -831,14 +969,16 @@ def search_schema(
     else:
         rows = db.query(SEARCH_IN_SCHEMAS_SQL, schemas=list(schemas), **params)
     if not rows:
-        if schemas is None and params["schema"] is not None:
-            visible = [row[0] for row in db.query(SCHEMAS_SQL)]
-            if params["schema"] not in visible:
-                if _guessed(db, params["schema"]):  # "public" most often: the other schemas answer the question
-                    lead = t("search.guessed_schema", schema=params["schema"])
-                    return [lead, *search_schema(db, fragment, None, limit=limit, glossary=glossary)]
-                raise ToolError(_closed_schema(db, params["schema"], visible))
-        return _with_glossary([], fragment, glossary) or [t("search.nothing", text=fragment)]
+        if (
+            schemas is None
+            and params["schema"] is not None
+            and not db.query(SCHEMA_READABLE_SQL, schema=params["schema"])
+        ):
+            if _guessed(db, params["schema"]):  # "public" most often: the other schemas answer the question
+                lead = t("search.guessed_schema", schema=params["schema"])
+                return [lead, *search_schema(db, fragment, None, limit=limit, glossary=glossary)]
+            raise ToolError(_closed_schema(db, params["schema"]))
+        return _with_glossary([], fragment, glossary) or [NothingLine(t("search.nothing", text=fragment))]
     lines = []
     for row in rows[:limit]:
         schema_name, relation, kind, estimate, comment, column, data_type, not_null, column_comment = row
@@ -903,12 +1043,14 @@ def _no_tables(db: Database) -> str:
     return t("error.no_tables")
 
 
-def _closed_schema(db: Database, schema: str, visible: Sequence[str] | None = None) -> str:
+def _closed_schema(db: Database, schema: str) -> str:
     """Why a schema that holds tables shows none: the tools leave system schemas out, or the role reads none.
 
-    Said plainly, so that a model answers "no access to hr" rather than "hr has no tables".
+    Said plainly, so that a model answers "no access to hr" rather than "hr has no tables". The
+    readable schemas it names are a hint for the model, cut as every list is — the verdict itself
+    comes from SCHEMA_READABLE_SQL, one schema at a time.
     """
-    names = [row[0] for row in db.query(SCHEMAS_SQL)] if visible is None else visible
+    names = [row[0] for row in db.query(SCHEMAS_SQL)]
     key = "error.system_schema" if _system(schema) else "error.no_tables_in_schema"
     return t(key, schema=schema, visible=", ".join(names) or t("error.none"))
 
@@ -1333,7 +1475,8 @@ def _format_rows(names: list[str], rows: list[Sequence[Any]], *, more: bool, hea
     lines.extend(" | ".join(_cell(value) for value in row) for row in rows)
     if more and heavy:  # fewer rows than the limit allows: said, for the answer does not show why
         return [*lines, plural("rows.count", len(rows)) + "; " + t("rows.heavy", limit=f"{ROWS_BYTES // MIB} MiB")]
-    lines.append(plural("rows.more" if more else "rows.count", len(rows)))
+    line = plural("rows.more" if more else "rows.count", len(rows))
+    lines.append(line if more or rows else NothingLine(line))  # nothing came back: named by what it is
     return lines
 
 

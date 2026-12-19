@@ -13,6 +13,12 @@ on:
 permissions:
   contents: read
 
+# A new push or pull request cancels the scan it supersedes: the code it started on is gone; the
+# weekly run is its own and is never cancelled by one of them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'night' || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
     name: CodeQL (Python)

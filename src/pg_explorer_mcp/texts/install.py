@@ -57,6 +57,10 @@ EN: dict[str, str] = {
         "this system has no password store the server can use: the password can only come from PGPASSWORD"
     ),
     "install.nothing_to_move": "the password file has no line for {login}: nothing to move",
+    "install.pgpass_open": (
+        "the password file {path} is there, but libpq ignores a file that group or others can read: "
+        "chmod 600 {path}, then run the move again"
+    ),
     "install.secret_tool_missing": (
         "To keep passwords in the keyring of the desktop, install the secret-tool utility: "
         "`sudo apt install libsecret-tools` (Debian, Ubuntu), `sudo dnf install libsecret` (Fedora, RHEL)."
@@ -143,6 +147,10 @@ RU: dict[str, str] = {
         "пароль может прийти только из PGPASSWORD"
     ),
     "install.nothing_to_move": "в файле паролей нет строки для {login}: переносить нечего",
+    "install.pgpass_open": (
+        "файл паролей {path} существует, но libpq игнорирует файл, который могут читать группа или "
+        "остальные: chmod 600 {path} — и повторите перенос"
+    ),
     "install.secret_tool_missing": (
         "Чтобы держать пароли в связке ключей рабочего стола, поставьте утилиту secret-tool: "
         "`sudo apt install libsecret-tools` (Debian, Ubuntu), `sudo dnf install libsecret` (Fedora, RHEL)."

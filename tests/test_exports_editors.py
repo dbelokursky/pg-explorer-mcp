@@ -11,7 +11,7 @@ import pytest
 
 from pg_explorer_mcp import exports
 from pg_explorer_mcp.exports import ExportRefusedError
-from tests.exports_helpers import BILLING, IFT, SHIPPING, VERIFIED
+from tests.exports_helpers import BILLING, IFT, SAME, SHIPPING, STD, TWO, VERIFIED
 
 
 class TestEditors:
@@ -124,3 +124,32 @@ class TestEditors:
         assert path == user / "settings.json"
         assert json.loads(text)["editor.fontSize"] == 13
         assert export.next_step.startswith("Reload the editor window: the connections are in SQLTools")
+
+    def test_settings_saved_with_a_bom_are_read_as_the_json_they_are(self, home: Path) -> None:
+        """PowerShell and half the editors of Windows write UTF-8 with a BOM: plain JSON all the same."""
+        user = home / "Library" / "Application Support" / "Code" / "User"
+        user.mkdir(parents=True)
+        (user / "settings.json").write_bytes('{"editor.fontSize": 13}\n'.encode("utf-8-sig"))
+        export = exports.prepare("sqltools", [BILLING], {}, home)
+        [(path, text)] = export.files
+        assert path == user / "settings.json"
+        assert json.loads(text)["editor.fontSize"] == 13
+
+    def test_sqltools_says_what_node_postgres_cannot_take_along(self, home: Path) -> None:
+        """One host of several, and TLS the registry does not ask for: both are in the preview, not silence."""
+        user = home / "Library" / "Application Support" / "Code" / "User"
+        user.mkdir(parents=True)
+        export = exports.prepare("sqltools", [STD, BILLING, SHIPPING], {}, home)
+        assert export.notes == [
+            "left with the first host of several: node-postgres connects to one: 1",
+            "connects without TLS: the registry sets no sslmode, and node-postgres has none of libpq's: 2",
+        ]
+
+    def test_vscode_says_when_the_port_field_keeps_one_host_of_several(self, home: Path) -> None:
+        user = home / "Library" / "Application Support" / "Code" / "User"
+        user.mkdir(parents=True)
+        export = exports.prepare("vscode-pgsql", [TWO, SAME], {}, home)
+        assert export.notes == [
+            "left with the first host of several: the tool's port field takes one number, and these hosts "
+            "do not share theirs: 1"
+        ]

@@ -56,6 +56,7 @@ English or Russian.
 | `explain_query` | a query plan without running the query; in the `analyst` profile also with real timings (`ANALYZE`) | `explore`, `analyst` |
 | `run_select` | one read-only statement: `SELECT`, `WITH … SELECT`, `VALUES`, `TABLE`, `EXPLAIN`, `SHOW` | `analyst` |
 | `run_saved_query` | one of the queries this group wrote into `queries.conf`, by name; an unknown name lists them | `explore`, `analyst` |
+| `top_queries` | the database's heaviest queries by total time, from `pg_stat_statements`: texts without literals, call counts, timings, rows ([ADR 0014](docs/adr/0014-top-queries.md)) | `analyst`, with `PG_EXPLORER_MCP_TOP_QUERIES=1` |
 
 The group's administrator picks the profile at installation: [details](#group-profiles).
 
@@ -300,7 +301,7 @@ agent's interface.
 `status`:
 
 ```text
-pg-explorer-mcp 0.15.0 on Python 3.9.6, installed at /Users/me/pg-explorer-mcp
+pg-explorer-mcp 0.16.0 on Python 3.9.6, installed at /Users/me/pg-explorer-mcp
 server name: pg
 access: read only. Nothing can be inserted, changed or deleted through this server: decline such requests instead of asking the user to confirm them.
 target: mcp_demo_agent@localhost:5432/pg_mcp_demo (sslmode=prefer)
@@ -1031,6 +1032,7 @@ writes only the new ones.
 | `PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS` | `5000` | timeout of one query in milliseconds |
 | `PG_EXPLORER_MCP_LOG_LEVEL` | `INFO` | detail of the stderr log: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `PG_EXPLORER_MCP_QUERY_LOG` | — (off) | absolute path of the [query log](#query-log) file |
+| `PG_EXPLORER_MCP_TOP_QUERIES` | — (off) | `1`: the analyst profile also gets `top_queries`, the heaviest queries from pg_stat_statements ([ADR 0014](docs/adr/0014-top-queries.md); the grant is in [role.sql](docs/role.sql)) |
 | `PG_EXPLORER_MCP_NAME` | `pg` | the entry's name that `status` shows; `install.py --name` writes it |
 | `PG_EXPLORER_MCP_SOCKET_TIMEOUT_S` | `30`, for stands `10` | seconds to wait for a new connection; once connected, the socket waits at least the query timeout plus 5 seconds |
 | `PG_EXPLORER_MCP_STANDS` | — (off) | `*` or stand name patterns such as `dev*,ift2`: one entry for [many stands](#many-stands) |

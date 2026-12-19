@@ -162,6 +162,27 @@ class Counters:
             self.rows += rows
 
 
+# The rows of the call this code runs in, apart from the pool's totals; set by a tool's call (see
+# rows_of_call), carried into every stand's thread by the context copy the thread starts with.
+_rows_of_call: ContextVar[Counters | None] = ContextVar("pg_explorer_mcp_rows_of_call", default=None)
+
+
+@contextlib.contextmanager
+def rows_of_call(counters: Counters | None) -> Iterator[Counters | None]:
+    """Count the rows read inside as this call's own, however the pool's windows fall.
+
+    The query log's line of a call says how many rows it read: with only the pool's running totals,
+    a stand's thread finishing late — after its call answered, before its own deadline — would add
+    to whatever call runs then. These counters follow the call's context instead. None counts for
+    no call: a mark made by hand, or a log that is off.
+    """
+    token = _rows_of_call.set(counters)
+    try:
+        yield counters
+    finally:
+        _rows_of_call.reset(token)
+
+
 @dataclass(frozen=True)
 class Endpoint:
     """One host of the settings, with its port, the password for that host and where the password came from.
@@ -337,16 +358,30 @@ class Database:
         columns, rows, more, heavy = self._transact(body)
         returned = rows[:max_rows]
         if not overdue():  # rows that arrive after the call has answered count for no call
-            self._counters.count(len(returned))
+            self._counted(len(returned))
         return Rows(columns, returned, more or len(rows) > max_rows, heavy)
 
+    def _counted(self, rows: int) -> None:
+        """Rows into the pool's totals and the call's own: the window they land in is not whose they are.
+
+        A stand's thread may finish its statement after its call has answered but before its own
+        deadline: the pool's counters then grow inside the window of whatever call runs next, and
+        that call's line would count rows it never saw. The call's own counters travel with the
+        call's context, of which the stand's thread carries a copy.
+        """
+        self._counters.count(rows)
+        mine = _rows_of_call.get()
+        if mine is not None:
+            mine.count(rows)
+
     def server_info(self) -> dict[str, str]:
-        """Database, role, version, read-only flag and statement timeout, as status shows them."""
+        """Database, role, version, read-only flag, statement timeout and superuserness, as status shows them."""
         row = self.query(
             "SELECT current_database(), current_user, current_setting('server_version'), "
-            "current_setting('transaction_read_only'), current_setting('statement_timeout')"
+            "current_setting('transaction_read_only'), current_setting('statement_timeout'), "
+            "current_setting('is_superuser')"
         )[0]
-        keys = ("database", "user", "server_version", "read_only", "statement_timeout")
+        keys = ("database", "user", "server_version", "read_only", "statement_timeout", "is_superuser")
         return {key: str(value) for key, value in zip(keys, row)}
 
     def close(self) -> None:
@@ -365,10 +400,13 @@ class Database:
         One skeleton for query and _read: the session for one transaction (_turn), BEGIN with the limits
         of the call and ROLLBACK whatever happened in between, and what a failure means. A statement the
         server rejects is QueryFailedError, and so is a statement the driver could not encode in UTF-8: that
-        session is closed, not rolled back (see below). A connection that drops is closed and the statement
-        runs once more on a new session, as a pooler may have taken the old one between two calls; a second
-        drop is DatabaseUnavailableError: the host is not to be relied on now. Opening the session is outside
-        the attempts: its failures are already DatabaseUnavailableError, with every host that was tried.
+        session is closed, not rolled back (see below). A rollback of its own that fails — a backend killed
+        in that exact moment, a connection dropped — is neither: what body read is returned as it was, and
+        the session is closed, for a transaction left open in it would hand the next call a stale snapshot.
+        A connection that drops is closed and the statement runs once more on a new session, as a pooler
+        may have taken the old one between two calls; a second drop is DatabaseUnavailableError: the host is
+        not to be relied on now. Opening the session is outside the attempts: its failures are already
+        DatabaseUnavailableError, with every host that was tried.
         """
         with self._turn():
             for attempt in (1, 2):
@@ -376,7 +414,7 @@ class Database:
                 try:
                     conn.execute_simple(transaction_start(self.settings))
                     try:
-                        return body(conn)
+                        result = body(conn)
                     except UnicodeEncodeError as exc:
                         # A lone surrogate in a name or a value of the statement. Not all of it stayed in: with a
                         # parameter the driver sends Parse and Describe before it fails on the value, and the
@@ -387,7 +425,14 @@ class Database:
                         _unencodable(exc)
                     finally:
                         if self._conn is conn:  # else the handler above closed it: there is nothing to roll back
-                            conn.execute_simple("ROLLBACK")
+                            try:
+                                conn.execute_simple("ROLLBACK")
+                            except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError):
+                                # What the statement did is already answered for, one way or the other; the
+                                # rollback failing is not another verdict on it. The session cannot run another
+                                # transaction on top of the one still open, so it is closed.
+                                self.close()
+                    return result
                 except pg8000.exceptions.DatabaseError as exc:
                     raise _query_failed(exc) from exc
                 except UnicodeEncodeError as exc:
@@ -650,6 +695,11 @@ def socket_timeout(settings: Settings) -> int:
     Past the statement timeout, so a slow statement fails with its own error. A socket that gave
     up first would drop the session, and query() would run the statement again.
     """
+    if settings.statement_timeout_ms <= 0:
+        # No statement limit: there is nothing for the socket to outlive, and the grace of a statement
+        # that does not exist would cut a slow one off with a host-down lie and a second run of what
+        # already ran. The socket waits what its own setting says, as it does while connecting.
+        return connect_timeout(settings)
     return max(connect_timeout(settings), settings.statement_timeout_ms // 1000 + STATEMENT_GRACE_S)
 
 

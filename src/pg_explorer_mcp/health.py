@@ -158,6 +158,14 @@ def report(db: Database, schema: str | None, schemas: Sequence[str] | None) -> l
     lines = [t("health.intro"), scope, t("health.limits")]
     checks = {title.removeprefix("health."): "not_completed" for title, _sql in SECTIONS}
     with time_budget(TIME_BUDGET_S):
+        try:
+            superuser = db.query("SELECT current_setting('is_superuser')")
+            if superuser and superuser[0][0] == "on":
+                # The read-only role of docs/role.sql is the first layer of the defence (ADR 0002): without
+                # it, the checks below speak of a database the agent should not have been given at all.
+                lines.append(t("status.superuser"))
+        except (QueryFailedError, DatabaseUnavailableError, OverdueError):
+            pass  # the checks below tell their own failures
         for title, sql in SECTIONS:
             lines.append(t(title))
             check = title.removeprefix("health.")

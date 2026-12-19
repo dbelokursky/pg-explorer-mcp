@@ -273,6 +273,8 @@ class ShopAndHr(Database):
     def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
         if sql == tools.SCHEMAS_SQL:
             return [("shop",)]
+        if sql == tools.SCHEMA_READABLE_SQL:
+            return [(1,)] if params["schema"] == "shop" else []
         if sql == tools.SCHEMA_HOLDS_RELATIONS_SQL:
             return [(1,)] if params["schema"] in ("shop", "hr") else []
         if params.get("schema") not in (None, "shop"):
@@ -363,6 +365,23 @@ class TestGuessedSchema:
     def test_a_readable_schema_without_matches_has_nothing_to_show(self) -> None:
         assert search(ShopAndHr(), text="zzz", schema="shop") == [
             "Nothing matches 'zzz'. Try a shorter piece of the name, another spelling, or list_tables."
+        ]
+
+    def test_a_readable_schema_past_the_lists_cut_is_not_answered_as_closed(self) -> None:
+        """The verdict "is the schema readable?" went by a list cut at fifty: on a database with more
+        readable schemas, one past the cut was refused as closed — "the role reads none" — although
+        the search had merely found nothing in it."""
+
+        class FarPastTheCut(ShopAndHr):
+            def query(self, sql: str, **params: Any) -> list[Sequence[Any]]:
+                if sql == tools.SCHEMA_READABLE_SQL and params["schema"] == "zzz":
+                    return [(1,)]  # readable — just past the fifty the list shows
+                if sql == tools.SCHEMA_HOLDS_RELATIONS_SQL and params["schema"] == "zzz":
+                    return [(1,)]  # holds tables, so it is not a guess either
+                return super().query(sql, **params)
+
+        assert search(FarPastTheCut(), text="salary", schema="zzz") == [
+            "Nothing matches 'salary'. Try a shorter piece of the name, another spelling, or list_tables."
         ]
 
     @pytest.mark.usefixtures("russian")

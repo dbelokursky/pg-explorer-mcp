@@ -104,7 +104,8 @@ def dbeaver_workspace(env: Mapping[str, str], home: Path | None = None) -> Path 
 def read_dbeaver(folder: Path) -> list[Connection]:
     """PostgreSQL connections of a DBeaver workspace with their saved logins."""
     try:
-        sources = json.loads((folder / "data-sources.json").read_text(encoding="utf-8"))
+        # utf-8-sig, not utf-8: a file an editor of Windows saved with a BOM is plain JSON all the same.
+        sources = json.loads((folder / "data-sources.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ImportRefusedError(t("import.unreadable", path=folder / "data-sources.json", error=exc)) from exc
     credentials = _dbeaver_credentials(folder / "credentials-config.json")
@@ -174,6 +175,8 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
     """The host:port pairs of a list such as "h1:6544,h2": a host without a port of its own takes the default.
 
     An IPv6 address loses its brackets, [::1]:5432 being ::1 with the port 5432: libpq takes it bare.
+    A bare IPv6 address ("::1", "2001:db8::1") is a whole host with the default port: its colons are
+    the address's own, not the one a port would stand behind — only a bracketed address may carry one.
     """
     pairs = []
     for raw in text.split(","):
@@ -181,7 +184,7 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
         if not item:
             continue
         name, colon, number = item.rpartition(":")
-        if colon and name and number.isdigit():
+        if colon and name and number.isdigit() and (name.startswith("[") or ":" not in name):
             pairs.append((name, number))
         else:
             pairs.append((item, default_port))
@@ -275,7 +278,9 @@ def datagrip_folders(env: Mapping[str, str], home: Path, project: Path | None = 
     one before, so an older folder holds only what was there then.
     """
     folders = [] if project is None else [project if (project / "dataSources.xml").is_file() else project / ".idea"]
-    folders.extend(path.parent for path in sorted((home / "DataGripProjects").glob("*/.idea/dataSources.xml")))
+    projects = home / "DataGripProjects"
+    with_sources = (child for child in _children(projects) if (child / ".idea" / "dataSources.xml").is_file())
+    folders.extend(child / ".idea" for child in sorted(with_sources))
     versions = [version for version in _ide_versions(env, home) if (version[3] / "dataSources.xml").is_file()]
     newest = {ide: options for ide, _, _, options in versions}  # each IDE's newest version comes last
     folders.extend(newest.values())
@@ -285,11 +290,23 @@ def datagrip_folders(env: Mapping[str, str], home: Path, project: Path | None = 
     return list(unique.values())
 
 
+def _children(folder: Path) -> list[Path]:
+    """The folder's children, none when the folder cannot be walked: a locked folder is as good as absent.
+
+    A corporate profile or a folder a sync tool holds can deny the listing; the import reads what it
+    can and says nothing about the rest, rather than ending in a traceback.
+    """
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def _ide_versions(env: Mapping[str, str], home: Path) -> list[tuple[str, int, int, Path]]:
     """The options folder of each version of each JetBrains IDE on this machine, by IDE, the oldest version first."""
     jetbrains = app_data(env, home) / "JetBrains"
     versions = []
-    for child in jetbrains.iterdir() if jetbrains.is_dir() else []:
+    for child in _children(jetbrains):
         match = _IDE_FOLDER.fullmatch(child.name)
         if match:
             versions.append((match.group(1), int(match.group(2)), int(match.group(3)), child / "options"))

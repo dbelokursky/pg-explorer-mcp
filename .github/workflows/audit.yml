@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A run by hand on a branch cancels the one it supersedes; the weekly run is its own, never cancelled
+# by a dispatch on the branch it happens to share a name with.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'night' || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   dependencies:
     name: pip-audit over the lock, Python ${{ matrix.python }}

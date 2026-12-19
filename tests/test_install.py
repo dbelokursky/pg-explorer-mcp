@@ -414,6 +414,30 @@ def test_a_line_that_is_not_json_on_the_server_s_stdout_does_not_hide_the_replie
     assert "database: connected to shop" in out
 
 
+def test_an_answer_without_text_is_not_a_ready_server(capsys: pytest.CaptureFixture[str]) -> None:
+    """`status` came back with nothing to read in it: the check ends with its message, not a traceback."""
+    replies = [
+        json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": []}}),
+    ]
+    lines = [f"sys.stdout.write({line!r} + chr(10))" for line in replies]
+    entry = {"command": sys.executable, "args": ["-c", "import sys; " + "; ".join(lines)]}
+    assert install.check(entry) is False
+    out = capsys.readouterr().out
+    assert "protocol ?" in out  # even a version the reply did not name does not end the check
+    assert "did not answer as expected" in out
+
+
+def test_a_path_with_a_space_is_quoted_as_the_platforms_shell_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The printed commands are pasted back: a word the shell would split has to arrive quoted."""
+    monkeypatch.setattr(os, "name", "posix")  # the os of install is this very module
+    assert install.shell_word("/opt/my app/install.py") == "'/opt/my app/install.py'"
+    assert install.shell_word("/opt/plain/install.py") == "/opt/plain/install.py"
+    monkeypatch.setattr(os, "name", "nt")
+    assert install.shell_word("C:\\Program Files\\install.py") == '"C:\\Program Files\\install.py"'
+    assert install.shell_word("C:\\plain\\install.py") == "C:\\plain\\install.py"
+
+
 def test_a_stream_that_cannot_be_reconfigured_is_left_as_it_is(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str]
 ) -> None:
@@ -456,3 +480,33 @@ def test_a_closed_terminal_ends_the_offer_of_the_other_clients(
     install.offer_clients("pg", install.server_entry(), besides="gigacode")
     assert capsys.readouterr().out == ""  # neither the hint nor a traceback: the terminal is gone
     assert not (tmp_path / ".cursor" / "mcp.json").exists()
+
+
+def test_an_option_given_before_the_subcommand_survives_it() -> None:
+    """A subparser parses into a fresh namespace whose keys are copied over the parent's, defaults
+    included: without SUPPRESS, `--client qwen import …` would come out as the subcommand's own
+    `gigacode`, and the command would write where the user did not ask it to."""
+    args = install.build_parser().parse_args(
+        ["--client", "qwen", "--profile", "analyst", "--print", "import", "dbeaver"]
+    )
+    assert args.client == "qwen"
+    assert args.profile == "analyst"
+    assert args.print is True
+
+
+def test_the_same_option_after_the_subcommand_wins_over_the_one_before_it() -> None:
+    args = install.build_parser().parse_args(["--client", "qwen", "import", "dbeaver", "--client", "cursor"])
+    assert args.client == "cursor"
+
+
+def test_the_command_line_defaults_survive_the_subcommand() -> None:
+    args = install.build_parser().parse_args(["import", "dbeaver"])
+    assert (args.client, args.profile, args.print) == ("gigacode", None, False)
+
+
+def test_lang_given_before_the_export_and_password_commands_survives_them() -> None:
+    """`--lang` of export and password brings no default of its own either: what the command line
+    parsed before the command is what the command sees."""
+    export = install.build_parser().parse_args(["--lang", "en", "export", "pg-service"])
+    password = install.build_parser().parse_args(["--lang", "ru", "password", "--move"])
+    assert (export.lang, password.lang) == ("en", "ru")

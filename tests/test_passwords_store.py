@@ -48,18 +48,21 @@ class TestTheStore:
         assert store.lookup("db.example", 5432, "orders", "billing") == "changed"
         assert own_password_store.readings == 2
 
-    def test_put_replaces_the_line_of_the_same_login_and_keeps_every_other_line(
+    def test_put_replaces_the_line_of_the_same_login_where_it_wins_and_keeps_every_other_line(
         self, own_password_store: Memory
     ) -> None:
         own_password_store.text = "# mine\n*:*:*:billing:star\n" + line_of(LOGIN, "old") + "\n"
         self.store().put({LOGIN: "new", ("h", "5432", "d", "u"): "x"})
+        # The replaced line moves in front of the wildcard: below it, the first line that fits would
+        # keep winning, and a lookup right after the put would hand back the password just replaced.
         assert own_password_store.text.splitlines() == [
             "# mine",
-            "*:*:*:billing:star",
             line_of(LOGIN, "new"),
+            "*:*:*:billing:star",
             "h:5432:d:u:x",
         ]
         assert own_password_store.text.endswith("\n")
+        assert self.store().lookup("db.example", 5432, "orders", "billing") == "new"
 
     def test_a_line_whose_fields_are_escaped_is_replaced_too(self, own_password_store: Memory) -> None:
         login = ("db:1", "5432", "or\\ders", "billing")

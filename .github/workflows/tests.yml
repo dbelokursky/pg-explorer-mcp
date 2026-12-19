@@ -116,7 +116,9 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest -m "not integration"
+        # The integration job runs those, against a PostgreSQL each; a unit leg used to start a
+        # container of its own and repeat it. Python 3.9 meets the base through the 3.9 leg there.
 
   client:
     # A real MCP client, Qwen Code (the open-source base of GigaCode CLI), without a model:
@@ -179,7 +181,14 @@ jobs:
           # The cluster's default encoding may be WIN1252; the tests need UTF-8 for their Cyrillic names.
           & "$env:PGBIN\psql.exe" -X -d postgres -c "CREATE DATABASE pg_mcp_it TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
       - run: uv sync --locked
-      - run: uv run pytest -m integration
+      # Measured, not gated: this leg alone sees the Windows-only code (dpapi.py above all), and no
+      # leg of one platform can hold the whole project to 95. The report goes out as an artifact to
+      # read beside the Linux one.
+      - run: uv run pytest -m integration --cov --cov-report=xml --cov-fail-under=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-windows
+          path: coverage.xml
       - name: install.py through a pipe, the way an agent runs it
         shell: pwsh
         run: |
@@ -196,20 +205,18 @@ jobs:
         # 13 is past its end of life but still runs in many companies; coverage is measured on 16.
         # A pull request takes the oldest, the newest and 16; the whole set takes them all.
         postgres: ${{ github.event_name != 'pull_request' && fromJSON('["13", "14", "15", "16", "17", "18"]') || fromJSON('["13", "16", "18"]') }}
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        python: ["3.14"]
+        include:
+          # The oldest Python against the base the coverage run takes: the unit legs used to give 3.9
+          # the whole suite, containers included, and no longer do.
+          - postgres: "16"
+            python: "3.9"
     env:
-      PG_EXPLORER_MCP_IT: "1"
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
-      PGDATABASE: postgres
+      # The PostgreSQL of these legs is the container conftest.py starts, image from this variable:
+      # it carries the pg_stat_statements preload top_queries reads the view through, which a
+      # services container cannot — GitHub gives one no command. No PG* variables and no
+      # PG_EXPLORER_MCP_IT, so the run takes nobody's database but starts its own.
+      PG_EXPLORER_MCP_IT_IMAGE: postgres:${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -217,14 +224,25 @@ jobs:
           persist-credentials: false  # no push follows
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          python-version: ${{ matrix.python }}
           enable-cache: true
+      - name: Docker, which starts the PostgreSQL of these legs
+        # A daemon that is not there would leave every integration test skipped, green and empty;
+        # it fails here instead, where the name says what is broken.
+        run: docker info
       - run: uv sync --locked
       - name: pgbouncer, for the tests through a pooler in transaction mode
         # The image's package index is older than the mirror (libevent 404 on 2026-12-06): refresh it first.
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pgbouncer
       - name: all tests with coverage
         if: matrix.postgres == '16'
-        run: uv run pytest --cov --cov-report=term-missing
+        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+      - name: the coverage report as an artifact
+        if: matrix.postgres == '16'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-python-${{ matrix.python }}
+          path: coverage.xml
       - name: integration tests
         if: matrix.postgres != '16'
         run: uv run pytest -m integration

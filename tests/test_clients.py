@@ -194,6 +194,14 @@ class TestWrite:
         assert json.loads(str(caught.value))["mcpServers"]["pg"]["command"] == ENTRY["command"]
         assert list(tmp_path.iterdir()) == [path]
 
+    def test_a_file_saved_with_a_bom_is_read_as_the_json_it_is(self, tmp_path: Path) -> None:
+        """PowerShell and half the editors of Windows write UTF-8 with a BOM: plain JSON all the same."""
+        path = tmp_path / "settings.json"
+        path.write_bytes('{"mcpServers": {}}\n'.encode("utf-8-sig"))
+        backup = clients.write(CLIENTS["gigacode"], path, "pg", ENTRY)
+        assert backup is not None
+        assert json.loads(path.read_text(encoding="utf-8-sig"))["mcpServers"]["pg"] == ENTRY
+
     def test_a_continue_block_replaces_the_old_one(self, home: Path) -> None:
         client = CLIENTS["continue"]
         path = client.path({}, home, "pg")

@@ -309,7 +309,8 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return {}
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig, not utf-8: a file an editor of Windows saved with a BOM is plain JSON all the same.
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None  # a file in UTF-16 or that cannot be read is left alone, like one with comments
     if not text.strip():

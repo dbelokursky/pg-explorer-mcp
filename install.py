@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -135,8 +136,15 @@ def check(entry: dict[str, Any]) -> bool:
         print(t("install.no_answer"))
         print(proc.stderr.decode("utf-8", "replace").strip())
         return False
-    text: str = status["result"]["content"][0]["text"]
-    print(t("install.protocol", version=initialize["result"]["protocolVersion"]))
+    # A reply the shape of which is not what the protocol says — no content, no text in it — cannot
+    # say the server is up: it is answered the same way as no reply at all, not with a traceback.
+    content = status["result"].get("content")
+    text = content[0].get("text", "") if isinstance(content, list) and content and isinstance(content[0], dict) else ""
+    print(t("install.protocol", version=initialize["result"].get("protocolVersion", "?")))
+    if not text:
+        print(t("install.no_answer"))
+        print(proc.stderr.decode("utf-8", "replace").strip())
+        return False
     print(text)
     return ready(text)
 
@@ -145,6 +153,18 @@ def _name(value: str) -> str:
     if not NAME.fullmatch(value):
         raise argparse.ArgumentTypeError(t("install.bad_name", name=value))
     return value
+
+
+def shell_word(value: str | Path) -> str:
+    r"""A path as a printed command needs it: quoted where the shell of the platform would split it.
+
+    The commands are printed to be pasted back (`C:\Program Files\...` of an interpreter, a checkout
+    under a folder with a space), and a word the shell splits is a command that stops working.
+    """
+    text = str(value)
+    if os.name == "nt":
+        return f'"{text}"' if " " in text else text  # the terminal of Windows takes a double-quoted path
+    return shlex.quote(text)
 
 
 def main(argv: list[str]) -> int:
@@ -247,7 +267,13 @@ def offer_clients(name: str, entry: dict[str, Any], *, besides: str) -> None:
             install_into(client.key, name, entry)
         return
     keys = "|".join(client.key for client in found)
-    print(t("clients.offer_hint", name=name, command=f"{sys.executable} {ROOT / 'install.py'} --client {keys}"))
+    print(
+        t(
+            "clients.offer_hint",
+            name=name,
+            command=f"{shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} --client {keys}",
+        )
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -264,17 +290,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _common_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--client", choices=list(clients.CLIENTS), default="gigacode", help=t("install.help.client"))
-    parser.add_argument("--print", action="store_true", help=t("install.help.print"))
-    parser.add_argument("--profile", choices=list(tools.PROFILES), help=t("install.help.profile"))
-    parser.add_argument("--lang", choices=i18n.LANGUAGES, help=t("install.help.lang"))
+def _common_options(parser: argparse.ArgumentParser, *, subcommand: bool = False) -> None:
+    # A subparser parses into a fresh namespace whose every key — the defaults included — is copied
+    # over the parent's, so the same defaults here would silently replace an option given before
+    # the command: `--client qwen import …` would end up `gigacode`. In a subcommand the options
+    # bring no default of their own (argparse.SUPPRESS keeps an unused key out of that namespace):
+    # what was given before the command survives, and the same option after the command still
+    # wins, as the nearer one.
+    absent: Any = argparse.SUPPRESS if subcommand else None
+    parser.add_argument(
+        "--client",
+        choices=list(clients.CLIENTS),
+        default="gigacode" if not subcommand else absent,
+        help=t("install.help.client"),
+    )
+    parser.add_argument(
+        "--print", action="store_true", default=False if not subcommand else absent, help=t("install.help.print")
+    )
+    parser.add_argument("--profile", choices=list(tools.PROFILES), default=absent, help=t("install.help.profile"))
+    parser.add_argument("--lang", choices=i18n.LANGUAGES, default=absent, help=t("install.help.lang"))
 
 
 def _commands(commands: Any) -> None:
     """The subcommands: import, export and password."""
     importer = commands.add_parser("import", help=t("install.help.import"), description=t("install.help.import"))
-    _common_options(importer)
+    _common_options(importer, subcommand=True)
     importer.add_argument("source", choices=("dbeaver", "datagrip", "pg-service"), help=t("install.help.source"))
     importer.add_argument("file", nargs="?", help=t("install.help.file"))
     importer.add_argument("--workspace", help=t("install.help.workspace"))
@@ -294,7 +334,8 @@ def _commands(commands: Any) -> None:
     exporter.add_argument("--workspace", help=t("install.help.workspace"))
     exporter.add_argument("--project", help=t("export.help.project", path=exports.default_project(shell_env())))
     exporter.add_argument("--editor", choices=list(exports.EDITORS), default="vscode", help=t("export.help.editor"))
-    exporter.add_argument("--lang", choices=i18n.LANGUAGES, help=t("install.help.lang"))
+    # No default of its own, as in _common_options: --lang given before the command survives it.
+    exporter.add_argument("--lang", choices=i18n.LANGUAGES, default=argparse.SUPPRESS, help=t("install.help.lang"))
     secret = commands.add_parser("password", help=t("install.help.password"), description=t("install.help.password"))
     secret.add_argument("--host", help=t("install.help.host"))
     secret.add_argument("--port", help=t("install.help.port"))
@@ -304,8 +345,8 @@ def _commands(commands: Any) -> None:
     secret.add_argument("--schema", help=t("install.help.schema"))
     secret.add_argument("--move", action="store_true", help=t("install.help.move"))
     secret.add_argument(
-        "--lang", choices=i18n.LANGUAGES, help=t("install.help.lang")
-    )  # after the subcommand, as everywhere
+        "--lang", choices=i18n.LANGUAGES, default=argparse.SUPPRESS, help=t("install.help.lang")
+    )  # no default of its own, as in _common_options: --lang given before the command survives it
 
 
 def import_command(args: argparse.Namespace, language: str) -> int:
@@ -439,6 +480,10 @@ def _move_password(env: dict[str, str], store: passwords.Passwords, logins: list
         if password is not None:
             found[login] = password
     if not found:
+        if passwords.open_to_others(passfile):
+            # The lines may all be there: libpq does not read a file this open, and neither did the move.
+            print(t("install.pgpass_open", path=passfile))
+            return 1
         print(t("install.nothing_to_move", login=named))
         return 1
     if _saved(store, found, named):
@@ -528,7 +573,7 @@ def offer_import(language: str) -> None:
         found["datagrip"] = t("import.found_datagrip", paths=", ".join(map(str, jetbrains)))
     if not found:
         return
-    command = f"{sys.executable} {ROOT / 'install.py'} import"
+    command = f"{shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} import"
     if not sys.stdin.isatty():
         for source, where in found.items():
             print(t("import.found", where=where, command=f"{command} {source} --lang {language}"))
@@ -576,7 +621,9 @@ def _export_of(args: argparse.Namespace) -> Callable[[], int]:
         for line in [*warnings, *exports.preview(export)]:
             print(line)
         if not export.files:
-            return 0
+            # --pgpass asks for the passwords whatever the tool has to add: a tool that already has every
+            # connection is no reason for the password file to stay without them.
+            return _write_pgpass(items) if args.write and args.pgpass else 0
         if not args.write:
             print(t("export.dry_run"))
             return 0
@@ -682,7 +729,7 @@ def offer_export(*, besides: str | None = None) -> None:
     print(t("export.offer_hint"))
     for export, editor in ready:
         option = f" --editor {editor}" if editor and editor != "vscode" else ""
-        print(f"  {sys.executable} {ROOT / 'install.py'} export {export.tool}{option} --write")
+        print(f"  {shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} export {export.tool}{option} --write")
 
 
 def _export_now(tool: str, items: list[exports.Connection], editor: str) -> None:

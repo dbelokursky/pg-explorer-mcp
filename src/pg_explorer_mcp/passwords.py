@@ -113,6 +113,11 @@ def login_of(line: str) -> Login | None:
     return (fields[0], fields[1], fields[2], fields[3]) if len(fields) == 5 else None
 
 
+def _beats(other: Login | None, login: Login) -> bool:
+    """Whether the line of this login is one libpq would take for that login: a literal or * a field."""
+    return other is not None and all(field in ("*", value) for field, value in zip(other, login))
+
+
 def matches(lines: Sequence[str], host: str, port: int, database: str, user: str) -> str | None:
     """The password of the first line that fits, as libpq picks it; None when no line does."""
     # libpq matches Unix-socket connections against "localhost".
@@ -121,7 +126,7 @@ def matches(lines: Sequence[str], host: str, port: int, database: str, user: str
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = split_line(line)
-        if len(fields) == 5 and all(field in ("*", value) for field, value in zip(fields, wanted)):
+        if len(fields) == 5 and _beats((fields[0], fields[1], fields[2], fields[3]), wanted):
             return fields[4]
     return None
 
@@ -135,13 +140,22 @@ def pgpass_path(env: Mapping[str, str]) -> str:
     return str(Path.home() / ".pgpass")
 
 
+def open_to_others(path: str) -> bool:
+    """Whether the password file is there for group or others to read too: libpq ignores such a file."""
+    if sys.platform == "win32":
+        return False  # no permission bits to look at: the ACLs of NTFS are another matter
+    try:
+        return bool(Path(path).stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO))
+    except OSError:
+        return False
+
+
 def read_pgpass(path: str, host: str, port: int, database: str, user: str) -> str | None:
     """Look a password up in the libpq password file the way libpq does."""
-    passfile = Path(path)
     try:
-        if sys.platform != "win32" and passfile.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        if open_to_others(path):
             return None  # like libpq, ignore a password file that others can read
-        lines = passfile.read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return None
     return matches(lines, host, port, database, user)
@@ -220,16 +234,38 @@ class Passwords:
 
 
 def merged(lines: Sequence[str], passwords: Mapping[Login, str]) -> list[str]:
-    """The lines with these passwords in place of those of the same logins, and a line for each new login."""
-    pending = dict(passwords)
-    out = []
-    for line in lines:
-        login = login_of(line)
-        if login is not None and login in pending:
-            out.append(line_of(login, pending.pop(login)))
+    """The lines with these passwords where each of them wins, and a line for each new login.
+
+    libpq — and the store's lookup the same way — takes the first line that fits, `*` in a field
+    included, so a line an earlier wildcard beats is placed just in front of that wildcard, and a
+    line of the same login gives way to the new password only where it stands; when something above
+    it wins instead, the new line moves to the front of that winner and the old one goes. The
+    order of the lines the passwords are not about never changes.
+    """
+    parsed = [login_of(line) for line in lines]
+    before: dict[int, list[str]] = {}  # a new line, and the line it has to stand in front of
+    in_place: dict[int, str] = {}  # the line of the same login, only the password changing
+    gone: set[int] = set()  # the old line of a login that moved in front of what used to beat it
+    tail: list[str] = []  # a new login nothing in the file beats: appended, as it always was
+    for login, password in passwords.items():
+        line = line_of(login, password)
+        beaten_by = next((index for index, other in enumerate(parsed) if _beats(other, login)), None)
+        mine = next((index for index, other in enumerate(parsed) if other == login), None)
+        if mine is not None and (beaten_by is None or beaten_by >= mine):
+            in_place[mine] = line
+            continue
+        if mine is not None:
+            gone.add(mine)
+        if beaten_by is None:
+            tail.append(line)
         else:
-            out.append(line)
-    out.extend(line_of(login, password) for login, password in pending.items())
+            before.setdefault(beaten_by, []).append(line)
+    out: list[str] = []
+    for index, line in enumerate(lines):
+        out.extend(before.get(index, []))
+        if index not in gone:
+            out.append(in_place.get(index, line))
+    out.extend(tail)
     return out
 
 

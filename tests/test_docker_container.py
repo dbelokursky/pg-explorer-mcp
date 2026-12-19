@@ -114,7 +114,16 @@ class TestCommandLine:
         assert args[:5] == ["run", "-d", "--rm", "--label", f"{docker_container.LABEL}={docker_container.RUN}"]
         assert args[5:7] == ["-p", "127.0.0.1::5432"]
         assert args[7:11] == ["-e", "POSTGRES_USER=postgres", "-e", "POSTGRES_PASSWORD=postgres"]
-        assert args[-1] == "postgres:16"  # after the options: the image's own command would follow it
+        assert args[-1] == "postgres:16"  # after the options: a command would follow the image
+
+    def test_the_command_follows_the_image_as_the_entrypoints_arguments(self) -> None:
+        args = run_args("postgres:16", {}, [], ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"])
+        assert args[-4:] == [
+            "postgres:16",
+            "postgres",
+            "-c",
+            "shared_preload_libraries=pg_stat_statements",
+        ]
 
     @pytest.mark.parametrize(
         ("output", "port"),
@@ -348,6 +357,10 @@ class TestTheDatabaseOfTheRun:
                 "-e",
                 "POSTGRES_DB=postgres",
                 "postgres:13",
+                # the preload pg_stat_statements needs (ADR 0014); the rest of the tests never learn of it
+                "postgres",
+                "-c",
+                "shared_preload_libraries=pg_stat_statements",
             )
         ]
         assert cli.said("exec") == [("exec", ID, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")]

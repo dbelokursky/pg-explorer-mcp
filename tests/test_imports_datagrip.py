@@ -268,6 +268,30 @@ class TestDataGrip:
         assert len(named) == 3  # a project of DataGrip named again is read once
         assert imports.datagrip_folders(env, tmp_path, tmp_path / "absent")[0] == tmp_path / "absent" / ".idea"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="permission bits are a POSIX thing")
+    def test_folders_that_cannot_be_walked_are_as_good_as_absent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A corporate profile or a folder a sync tool holds can deny the listing: the import reads what it
+        can, and no traceback ends the command."""
+        monkeypatch.setattr(sys, "platform", "linux")  # app_data: ~/.config, or XDG_CONFIG_HOME
+        env = {"XDG_CONFIG_HOME": str(tmp_path / "config")}
+        jetbrains = tmp_path / "config" / "JetBrains"
+        orders = [data_source("orders", "jdbc:postgresql://db/orders", uuid="u1", user="billing")]
+        datagrip_files(jetbrains / "DataGrip2026.2" / "options", orders, application=True)
+        datagrip_files(tmp_path / "DataGripProjects" / "work" / ".idea", orders)
+        projects = tmp_path / "DataGripProjects"
+        jetbrains.chmod(0o000)
+        projects.chmod(0o000)
+        try:
+            assert imports.datagrip_folders(env, tmp_path) == []
+            assert imports.jetbrains_ssh_configs(env, tmp_path) == {}
+        finally:
+            # Given back, or pytest's own garbage collector cannot remove the tree: the next run
+            # starts by failing to, and collects nothing.
+            jetbrains.chmod(0o755)
+            projects.chmod(0o755)
+
     def test_a_folder_without_data_sources_or_a_broken_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ImportRefusedError, match=r"cannot read .*dataSources\.xml"):
             read_datagrip(tmp_path)

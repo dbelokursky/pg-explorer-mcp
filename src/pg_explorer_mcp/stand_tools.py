@@ -25,7 +25,7 @@ from .budget import DEFAULT_BUDGET, Keep
 from .compare import Structure, compare_schema, comparison, read_structure
 from .db import Database, DatabaseUnavailableError, OverdueError, QueryFailedError, answer_by, overdue, time_budget
 from .glossary import Glossary
-from .i18n import plural, t
+from .i18n import t
 from .queries import SavedQueries
 from .querylog import ERROR, OK, SKIPPED, UNAVAILABLE, QueryLog
 from .sqlguard import check_read_only
@@ -49,7 +49,9 @@ from .tools import (
     PROFILES,
     RUN_SELECT_LIMIT,
     SEARCH_LIMIT,
+    TOP_QUERIES_LIMIT,
     Answer,
+    NothingLine,
     Server,
     Tool,
     ToolError,
@@ -63,7 +65,7 @@ from .tools import (
     finish,
     limit_property,
     list_tables,
-    offered_tools,
+    make_server,
     password_lines,
     relations_named,
     run_saved_query,
@@ -78,6 +80,8 @@ from .tools import (
     status_frame,
     store_lines,
     tool_text,
+    top_queries,
+    top_queries_tool,
 )
 
 T = TypeVar("T")
@@ -124,21 +128,22 @@ def build_stand_tools(
     name: str = DEFAULT_NAME,
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
 ) -> list[Tool]:
     """The tools of this profile for the stands of the pool's registry."""
     names = STAND_PROFILES[profile]
     query_log = query_log or QueryLog(None)
-    # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    server = Server(
+    server = make_server(
         install_dir,
-        offered=offered_tools(names, saved),
-        name=name,
+        names,
         budget=budget,
         profile=profile,
         warnings=warnings,
         query_log=query_log,
+        name=name,
         glossary=glossary,
         saved=saved,
+        top_queries_offered=top_queries_offered,
     )
     analyze = profile == "analyst"
     stand = argument("stand", stands=_stands_named(pool.registry))
@@ -251,6 +256,16 @@ def build_stand_tools(
             properties={"stand": stand, "stands": stands, "schema": data_schema, "database": database, "query": query},
             required=("schema", "query"),
             handler=lambda args: stand_run(pool, args),
+        ),
+        *top_queries_tool(
+            offered=top_queries_offered,
+            properties={
+                "stand": stand,
+                "schema": data_schema,
+                "database": database,
+                "limit": limit_property(TOP_QUERIES_LIMIT),
+            },
+            handle=lambda args: stand_top_queries(pool, args),
         ),
         *saved_query_tool(
             saved,
@@ -511,9 +526,18 @@ def _search_stands(
     def with_login(target: Target) -> list[str]:
         return search_schema(pool.database(target), text, target.schema, limit=limit, glossary=glossary)
 
-    nothing = t("search.nothing", text=text.strip())
     answers, late = _ask_stands(pool, stands, lambda stand: _with_login(pool, stand, args, with_login))
-    return _folded(pool, stands, answers, late, empty=lambda lines: lines[1:] == [nothing], key="stands.no_matches")
+    return _folded(pool, stands, answers, late, empty=_answered_nothing, key="stands.no_matches")
+
+
+def _answered_nothing(lines: Sequence[str]) -> bool:
+    """Whether an answer ends in a line of nothing.
+
+    That is how search_schema and run_select write that they found none — after the stand's label,
+    and for run_select after the columns of the empty answer too; it is told by the line being
+    NothingLine, not by its wording.
+    """
+    return bool(lines) and isinstance(lines[-1], NothingLine)
 
 
 def stand_describe(pool: Pool, args: Arguments, glossary: Glossary | None = None) -> list[str]:
@@ -650,6 +674,12 @@ def _saved(pool: Pool, target: Target, args: Arguments, saved: SavedQueries) -> 
     return run_saved_query(pool.database(target), saved, args.get("name"), schemas)
 
 
+def stand_top_queries(pool: Pool, args: Arguments) -> list[str]:
+    """The heaviest queries of one stand's database, read under the login of the schema named."""
+    target = _required_target(pool, args)
+    return [target.label, *top_queries(pool.database(target), args.get("limit"))]
+
+
 def stand_run(pool: Pool, args: Arguments) -> list[str]:
     """One query on the stand, or the same query on many stands at once."""
     stands = _many_stands(pool, args)
@@ -668,9 +698,8 @@ def stand_run(pool: Pool, args: Arguments) -> list[str]:
     def with_login(target: Target) -> list[str]:
         return run_select(pool.database(target), query, limit, _database_schemas(pool, target))
 
-    no_rows = plural("rows.count", 0)
     answers, late = _ask_stands(pool, stands, lambda stand: _with_login(pool, stand, args, with_login))
-    return _folded(pool, stands, answers, late, empty=lambda lines: lines[-1] == no_rows, key="stands.no_rows")
+    return _folded(pool, stands, answers, late, empty=_answered_nothing, key="stands.no_rows")
 
 
 def _elsewhere(pool: Pool, target: Target, lines: Sequence[str]) -> list[str]:
@@ -678,7 +707,7 @@ def _elsewhere(pool: Pool, target: Target, lines: Sequence[str]) -> list[str]:
 
     Asked which stand has an order, a model looked on one stand, found nothing, and named stands that do not exist.
     """
-    if lines[-1:] != [plural("rows.count", 0)]:
+    if not (lines and isinstance(lines[-1], NothingLine)):
         return []
     registry = pool.registry
     others = [
@@ -893,10 +922,9 @@ def _required_target(pool: Pool, args: Arguments) -> Target:
 def _databases(pool: Pool, stand: str, database: str | None) -> list[tuple[str, list[Target]]]:
     groups = by_database(pool.registry.of_stand(stand))
     if database is not None:
-        groups = [group for group in groups if group[0].lower() == database.lower()]
+        groups = [group for group in groups if group[0].lower() == database.strip().lower()]
         if not groups:
-            known = ", ".join(name for name, _ in by_database(pool.registry.of_stand(stand)))
-            raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
+            raise pool.registry.unknown_database(stand, database)
     return groups
 
 

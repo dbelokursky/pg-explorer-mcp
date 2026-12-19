@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import io
 import json
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 
 from pg_explorer_mcp import __main__ as entry
-from pg_explorer_mcp.db import Database
+from pg_explorer_mcp.db import Counters, Database, rows_of_call
 from pg_explorer_mcp.protocol import PARSE_ERROR
 from pg_explorer_mcp.querylog import Mark, QueryLog
 from pg_explorer_mcp.tools import Tool, ToolError, build_tools
@@ -54,6 +55,32 @@ def status_line() -> bytes:
 
 def text_of(reply: dict[str, Any]) -> str:
     return str(reply["result"]["content"][0]["text"])
+
+
+def test_a_late_threads_rows_stay_with_the_call_they_belong_to() -> None:
+    """A stand's thread may finish its statement after its call answered, before its own deadline: the
+    pool's totals then grow inside the next call's window, but that call's line does not count them."""
+    database = Database({"PGPORT": "not-a-number"})  # its counters stand for the pool's running totals
+    first, second = Counters(), Counters()
+    with rows_of_call(first):
+        context = contextvars.copy_context()  # what a stand's thread of the first call starts with
+    with rows_of_call(second):  # the next call, in whose window the late thread lands
+        context.run(database._counted, 7)  # the late statement of the first call
+        database._counted(2)  # a statement of this one
+    assert (database.statements_run, database.rows_read) == (2, 9)  # the pool's totals hold both
+    assert (first.rows, second.rows) == (7, 2)  # each call's own counters hold its own
+
+
+def test_the_line_counts_the_rows_of_the_call(tmp_path: Path) -> None:
+    """The line says the rows this call read — from the call's own counters, not the pool's window."""
+    database = Database({"PGPORT": "not-a-number"})
+    log = QueryLog(str(tmp_path / "queries.jsonl"), db=database)
+    mark = log.start()
+    with rows_of_call(mark.call if mark.call is not None else Counters()):
+        database._counted(3)
+    log.write(mark, "run_select", {"query": "SELECT 3"}, "ok")
+    [entry_line] = entries(tmp_path / "queries.jsonl")
+    assert entry_line["rows"] == 3
 
 
 def test_the_log_is_off_unless_a_file_is_named(

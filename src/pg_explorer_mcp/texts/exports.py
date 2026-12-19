@@ -33,11 +33,23 @@ EN: dict[str, str] = {
     "export.not_json": (
         "{path} is not plain JSON (comments?), so it is left alone. Merge this into it by hand:\n{snippet}"
     ),
+    "export.ours_not_json": (
+        "{path} is not plain JSON, so it is left alone. The file is this tool's own export for DBeaver: "
+        "fix or remove it by hand."
+    ),
     "export.not_a_list": "{setting} in the editor's settings is not a list. Nothing was changed.",
     "export.preview.one": "{tool}: {count} connection ({stands}) goes into:",
     "export.preview.other": "{tool}: {count} connections ({stands}) go into:",
     "export.present_dbeaver": "left out, already in DBeaver with the same host, port, database and user: {count}",
     "export.present_service": "left out, already in {path}: {count}",
+    "export.one_port_lost": (
+        "left with the first host of several: the tool's port field takes one number, and these hosts do not "
+        "share theirs: {count}"
+    ),
+    "export.sqltools_first_host": "left with the first host of several: node-postgres connects to one: {count}",
+    "export.sqltools_no_tls": (
+        "connects without TLS: the registry sets no sslmode, and node-postgres has none of libpq's: {count}"
+    ),
     "export.nothing_new": "{tool} has all of these connections already; nothing to write",
     "export.dry_run": "This was a preview, nothing was written. Add --write to write the files.",
     "export.cannot_place": "cannot replace {path}: {error}. It is left as it was.",
@@ -112,12 +124,24 @@ RU: dict[str, str] = {
     "export.not_json": (
         "{path} — не чистый JSON (комментарии?), поэтому файл не тронут. Добавьте это в него вручную:\n{snippet}"
     ),
+    "export.ours_not_json": (
+        "{path} — не чистый JSON, поэтому файл не тронут. Это собственный файл нашей выгрузки для DBeaver: "
+        "поправьте или удалите его вручную."
+    ),
     "export.not_a_list": "{setting} в настройках редактора — не список. Ничего не изменено.",
     "export.preview.one": "{tool}: {count} подключение ({stands}) попадёт в:",
     "export.preview.few": "{tool}: {count} подключения ({stands}) попадут в:",
     "export.preview.many": "{tool}: {count} подключений ({stands}) попадут в:",
     "export.present_dbeaver": ("пропущены, уже есть в DBeaver с тем же хостом, портом, базой и пользователем: {count}"),
     "export.present_service": "пропущены, уже есть в {path}: {count}",
+    "export.one_port_lost": (
+        "оставлен первый хост из нескольких: поле порта инструмента берёт одно число, а у этих хостов оно "
+        "разное: {count}"
+    ),
+    "export.sqltools_first_host": "оставлен первый хост из нескольких: node-postgres подключается к одному: {count}",
+    "export.sqltools_no_tls": (
+        "соединяется без TLS: в реестре не задан sslmode, а своего, как у libpq, у node-postgres нет: {count}"
+    ),
     "export.nothing_new": "в {tool} все эти подключения уже есть, записывать нечего",
     "export.dry_run": "Это был предпросмотр, ничего не записано. Добавьте --write, чтобы записать файлы.",
     "export.cannot_place": "не удалось заменить {path}: {error}. Файл остался прежним.",

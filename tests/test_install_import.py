@@ -211,6 +211,27 @@ def test_import_pg_service_previews_the_sections_of_the_file_and_print_shows_the
     assert not (tmp_path / ".cursor").exists()
 
 
+def test_import_honors_the_options_given_before_the_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--print --client cursor` given before `import` reach it the same as after: the subcommand's
+    defaults no longer replace them, and the preview names Cursor, not GigaCode."""
+    use_env(monkeypatch, unreachable_env, tmp_path)
+    monkeypatch.setenv("PG_EXPLORER_MCP_STANDS_FILE", str(tmp_path / "stands.conf"))
+    file = tmp_path / "service.conf"
+    file.write_text(
+        "[dev7-orders]\nhost=dev7-db\nport=6432\ndbname=orders\nuser=billing\npassword=pw\nsslmode=require\n",
+        encoding="utf-8",
+    )
+    argv = ["--print", "--client", "cursor", "--lang", "en", "import", "pg-service", str(file)]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "This was a preview, nothing was written." in out
+    assert f"for Cursor, add this to {tmp_path / '.cursor' / 'mcp.json'}:" in out
+    assert "GigaCode" not in out
+    assert not (tmp_path / "stands.conf").exists()
+
+
 def test_import_dbeaver_brings_the_tls_along_and_leaves_out_a_client_certificate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

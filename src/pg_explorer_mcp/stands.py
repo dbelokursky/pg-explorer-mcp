@@ -27,9 +27,8 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from . import environment, passwords
+from . import passwords
 from .db import (
-    DEFAULT_STATEMENT_TIMEOUT_MS,
     Counters,
     Database,
     OverdueError,
@@ -248,6 +247,15 @@ class Registry:
             )
         return stands
 
+    def unknown_database(self, stand: str, database: str) -> StandError:
+        """The error of a database this stand does not hold, naming the ones it does.
+
+        The one reading of the rule: the login of a schema (target) and the database argument of the
+        stands' tools (_databases in stand_tools) refuse the same way, whatever asks.
+        """
+        known = ", ".join(name for name, _ in by_database(self.of_stand(stand)))
+        return StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
+
     def target(self, stand: str, schema: str | None, database: str | None = None) -> Target:
         """The connection for a schema of a stand; database only matters when the schema repeats.
 
@@ -269,8 +277,7 @@ class Registry:
                     t("stands.schema_elsewhere", stand=stand, schema=schema, database=database, databases=databases)
                 )
             if not chosen:
-                databases = ", ".join(name for name, _ in by_database(self.of_stand(stand)))
-                raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=databases))
+                raise self.unknown_database(stand, database)
             matches = [target for target in matches if target in chosen]
         if len(matches) == 1:
             return matches[0]
@@ -650,8 +657,9 @@ class Pool:
     @property
     def settings(self) -> Settings | None:
         """The login in use: the query log names it."""
-        entry = self._open.get(self.current.name) if self.current else None
-        return entry.database.settings if entry else None
+        with self._lock:  # the retiring and the trimming of a call's threads change _open under it
+            entry = self._open.get(self.current.name) if self.current else None
+            return entry.database.settings if entry else None
 
     @property
     def current(self) -> Target | None:
@@ -678,20 +686,9 @@ class Pool:
             self.call.answered(late, outcome)
 
     def forget(self) -> None:
-        """Forget the previous call, so that the query log describes this one only."""
+        """Forget the previous call, so the query log describes this one only."""
         with self._lock:
             self.call = Call()
-
-    def connect_timeout(self, target: Target) -> int:
-        """Seconds a connection to the target may wait for an answer: the section's, else the entry's."""
-        seconds = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_SOCKET_TIMEOUT_S")
-        return seconds if seconds is not None and seconds > 0 else DEFAULT_SOCKET_TIMEOUT_S
-
-    def statement_timeout(self, target: Target) -> int:
-        """Seconds a statement on the target may run before PostgreSQL stops it, rounded up."""
-        found = environment.whole(target.env(self._env), "PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS")
-        milliseconds = found if found is not None and found > 0 else DEFAULT_STATEMENT_TIMEOUT_MS
-        return -(-milliseconds // 1000)
 
 
 def names_several(text: str) -> bool:
