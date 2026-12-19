@@ -961,6 +961,14 @@ def test_an_answer_without_rows_names_the_other_stands_that_have_the_schema(regi
     assert stand_tools._elsewhere(pool, registry.target("dev1", "shipping"), empty) == []  # on dev1 only
 
 
+def test_the_folding_looks_at_the_last_line_whatever_stands_above_it() -> None:
+    """run_select's empty answer carries the columns above the nothing line: the first cut of this fix
+    demanded a label and the one line, and the stands stopped folding on any query with columns."""
+    assert stand_tools._answered_nothing(["dev1 / orders", "id", NothingLine("(0 rows)")]) is True
+    assert stand_tools._answered_nothing(["dev1 / orders", "id"]) is False
+    assert stand_tools._answered_nothing([]) is False
+
+
 @pytest.mark.parametrize("tool", ["run_select", "explain_query"])
 def test_a_left_out_schema_is_answered_with_the_schemas_of_the_stand(pool: Pool, tool: str) -> None:
     """A model sends schema: ""; the answer names what to pass, not only that something is missing."""

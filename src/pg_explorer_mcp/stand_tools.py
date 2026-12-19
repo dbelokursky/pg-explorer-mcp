@@ -517,12 +517,13 @@ def _search_stands(
 
 
 def _answered_nothing(lines: Sequence[str]) -> bool:
-    """Whether an answer is a stand's label and one line of nothing.
+    """Whether an answer ends in a line of nothing.
 
-    That is what search_schema and run_select write when they found none; it is told by the line
-    being NothingLine, not by its wording.
+    That is how search_schema and run_select write that they found none — after the stand's label,
+    and for run_select after the columns of the empty answer too; it is told by the line being
+    NothingLine, not by its wording.
     """
-    return len(lines) == 2 and isinstance(lines[1], NothingLine)
+    return bool(lines) and isinstance(lines[-1], NothingLine)
 
 
 def stand_describe(pool: Pool, args: Arguments, glossary: Glossary | None = None) -> list[str]:
