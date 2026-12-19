@@ -134,6 +134,37 @@ def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str
     return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
 
 
+def make_server(
+    install_dir: str,
+    names: Sequence[str],
+    *,
+    budget: int,
+    profile: str,
+    warnings: Sequence[str],
+    query_log: QueryLog,
+    name: str = DEFAULT_NAME,
+    glossary: Glossary | None = None,
+    saved: SavedQueries | None = None,
+) -> Server:
+    """The Server both entry points build the same way: one place for a field it gains tomorrow.
+
+    Each builder (build_tools, build_stand_tools) makes one from its keyword arguments, and status,
+    stand_status and the builders of their lines take it where the eight facts used to travel
+    through every signature. offered are the tools status names, as the builder offered them.
+    """
+    return Server(
+        install_dir,
+        offered=offered_tools(names, saved),
+        name=name,
+        budget=budget,
+        profile=profile,
+        warnings=warnings,
+        query_log=query_log,
+        glossary=glossary,
+        saved=saved,
+    )
+
+
 @dataclass(frozen=True)
 class Server:
     """What status says of the server itself, whichever database is asked about: the facts of one entry in one object.
@@ -559,15 +590,14 @@ def build_tools(
     """The tools of this profile, described in the current language, all writing to one query log."""
     query_log = query_log or QueryLog(None)
     names = PROFILES[profile]
-    # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    server = Server(
+    server = make_server(
         install_dir,
-        offered=offered_tools(names, saved),
-        name=name,
+        names,
         budget=budget,
         profile=profile,
         warnings=warnings,
         query_log=query_log,
+        name=name,
         glossary=glossary,
         saved=saved,
     )

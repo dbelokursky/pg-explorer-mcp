@@ -64,7 +64,7 @@ from .tools import (
     finish,
     limit_property,
     list_tables,
-    offered_tools,
+    make_server,
     password_lines,
     relations_named,
     run_saved_query,
@@ -129,15 +129,14 @@ def build_stand_tools(
     """The tools of this profile for the stands of the pool's registry."""
     names = STAND_PROFILES[profile]
     query_log = query_log or QueryLog(None)
-    # status names the tools this server offers: a profile's conditional tool counts only when configured.
-    server = Server(
+    server = make_server(
         install_dir,
-        offered=offered_tools(names, saved),
-        name=name,
+        names,
         budget=budget,
         profile=profile,
         warnings=warnings,
         query_log=query_log,
+        name=name,
         glossary=glossary,
         saved=saved,
     )
