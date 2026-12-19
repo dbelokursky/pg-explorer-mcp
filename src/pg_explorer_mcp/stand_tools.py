@@ -25,7 +25,7 @@ from .budget import DEFAULT_BUDGET, Keep
 from .compare import Structure, compare_schema, comparison, read_structure
 from .db import Database, DatabaseUnavailableError, OverdueError, QueryFailedError, answer_by, overdue, time_budget
 from .glossary import Glossary
-from .i18n import plural, t
+from .i18n import t
 from .queries import SavedQueries
 from .querylog import ERROR, OK, SKIPPED, UNAVAILABLE, QueryLog
 from .sqlguard import check_read_only
@@ -50,6 +50,7 @@ from .tools import (
     RUN_SELECT_LIMIT,
     SEARCH_LIMIT,
     Answer,
+    NothingLine,
     Server,
     Tool,
     ToolError,
@@ -511,9 +512,18 @@ def _search_stands(
     def with_login(target: Target) -> list[str]:
         return search_schema(pool.database(target), text, target.schema, limit=limit, glossary=glossary)
 
-    nothing = t("search.nothing", text=text.strip())
     answers, late = _ask_stands(pool, stands, lambda stand: _with_login(pool, stand, args, with_login))
-    return _folded(pool, stands, answers, late, empty=lambda lines: lines[1:] == [nothing], key="stands.no_matches")
+    return _folded(pool, stands, answers, late, empty=_answered_nothing, key="stands.no_matches")
+
+
+def _answered_nothing(lines: Sequence[str]) -> bool:
+    """Whether an answer ends in a line of nothing.
+
+    That is how search_schema and run_select write that they found none — after the stand's label,
+    and for run_select after the columns of the empty answer too; it is told by the line being
+    NothingLine, not by its wording.
+    """
+    return bool(lines) and isinstance(lines[-1], NothingLine)
 
 
 def stand_describe(pool: Pool, args: Arguments, glossary: Glossary | None = None) -> list[str]:
@@ -668,9 +678,8 @@ def stand_run(pool: Pool, args: Arguments) -> list[str]:
     def with_login(target: Target) -> list[str]:
         return run_select(pool.database(target), query, limit, _database_schemas(pool, target))
 
-    no_rows = plural("rows.count", 0)
     answers, late = _ask_stands(pool, stands, lambda stand: _with_login(pool, stand, args, with_login))
-    return _folded(pool, stands, answers, late, empty=lambda lines: lines[-1] == no_rows, key="stands.no_rows")
+    return _folded(pool, stands, answers, late, empty=_answered_nothing, key="stands.no_rows")
 
 
 def _elsewhere(pool: Pool, target: Target, lines: Sequence[str]) -> list[str]:
@@ -678,7 +687,7 @@ def _elsewhere(pool: Pool, target: Target, lines: Sequence[str]) -> list[str]:
 
     Asked which stand has an order, a model looked on one stand, found nothing, and named stands that do not exist.
     """
-    if lines[-1:] != [plural("rows.count", 0)]:
+    if not (lines and isinstance(lines[-1], NothingLine)):
         return []
     registry = pool.registry
     others = [
