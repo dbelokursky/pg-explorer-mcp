@@ -901,10 +901,9 @@ def _required_target(pool: Pool, args: Arguments) -> Target:
 def _databases(pool: Pool, stand: str, database: str | None) -> list[tuple[str, list[Target]]]:
     groups = by_database(pool.registry.of_stand(stand))
     if database is not None:
-        groups = [group for group in groups if group[0].lower() == database.lower()]
+        groups = [group for group in groups if group[0].lower() == database.strip().lower()]
         if not groups:
-            known = ", ".join(name for name, _ in by_database(pool.registry.of_stand(stand)))
-            raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
+            raise pool.registry.unknown_database(stand, database)
     return groups
 
 
