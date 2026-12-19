@@ -104,7 +104,8 @@ def dbeaver_workspace(env: Mapping[str, str], home: Path | None = None) -> Path 
 def read_dbeaver(folder: Path) -> list[Connection]:
     """PostgreSQL connections of a DBeaver workspace with their saved logins."""
     try:
-        sources = json.loads((folder / "data-sources.json").read_text(encoding="utf-8"))
+        # utf-8-sig, not utf-8: a file an editor of Windows saved with a BOM is plain JSON all the same.
+        sources = json.loads((folder / "data-sources.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ImportRefusedError(t("import.unreadable", path=folder / "data-sources.json", error=exc)) from exc
     credentials = _dbeaver_credentials(folder / "credentials-config.json")

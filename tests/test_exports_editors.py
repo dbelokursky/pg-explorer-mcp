@@ -124,3 +124,13 @@ class TestEditors:
         assert path == user / "settings.json"
         assert json.loads(text)["editor.fontSize"] == 13
         assert export.next_step.startswith("Reload the editor window: the connections are in SQLTools")
+
+    def test_settings_saved_with_a_bom_are_read_as_the_json_they_are(self, home: Path) -> None:
+        """PowerShell and half the editors of Windows write UTF-8 with a BOM: plain JSON all the same."""
+        user = home / "Library" / "Application Support" / "Code" / "User"
+        user.mkdir(parents=True)
+        (user / "settings.json").write_bytes('{"editor.fontSize": 13}\n'.encode("utf-8-sig"))
+        export = exports.prepare("sqltools", [BILLING], {}, home)
+        [(path, text)] = export.files
+        assert path == user / "settings.json"
+        assert json.loads(text)["editor.fontSize"] == 13

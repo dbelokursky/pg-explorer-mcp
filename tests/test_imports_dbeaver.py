@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -110,6 +111,12 @@ class TestDBeaver:
         found = {c.name: c for c in read_dbeaver(folder)}
         assert (found["loopback"].host, found["loopback"].port) == ("::1", "5432")
         assert (found["full"].host, found["full"].port) == ("2001:db8::1", "5433")
+
+    def test_a_data_sources_file_saved_with_a_bom_is_read_as_the_json_it_is(self, tmp_path: Path) -> None:
+        """PowerShell and half the editors of Windows write UTF-8 with a BOM: plain JSON all the same."""
+        folder = dbeaver_workspace(tmp_path / ".dbeaver", {}, {})
+        (folder / "data-sources.json").write_bytes(json.dumps({"folders": {}, "connections": {}}).encode("utf-8-sig"))
+        assert read_dbeaver(folder) == []
 
     @pytest.mark.parametrize(
         ("in_url", "database"),
