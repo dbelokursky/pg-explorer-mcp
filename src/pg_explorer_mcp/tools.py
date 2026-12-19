@@ -71,6 +71,7 @@ PROFILES: dict[str, tuple[str, ...]] = {
         "explain_query",
         "run_select",
         "run_saved_query",
+        "top_queries",
     ),
 }
 DEFAULT_PROFILE = "explore"
@@ -117,6 +118,7 @@ TOOL_TEXTS: dict[str, tuple[str, Callable[..., str]]] = {
         "tool.run_saved_query.title",
         lambda: t("tool.run_saved_query.description", limit=RUN_SELECT_LIMIT),
     ),
+    "top_queries": ("tool.top_queries.title", lambda: t("tool.top_queries.description", limit=TOP_QUERIES_LIMIT)),
 }
 
 
@@ -129,9 +131,14 @@ def tool_text(name: str, **options: Any) -> dict[str, Any]:
     return {"title": t(title), "description": describe(**options)}
 
 
-def offered_tools(names: Sequence[str], saved: SavedQueries | None) -> tuple[str, ...]:
+def offered_tools(names: Sequence[str], saved: SavedQueries | None, *, top_queries: bool = False) -> tuple[str, ...]:
     """The tools status names: a profile's conditional tool counts only when it is configured."""
-    return tuple(name for name in names if name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+    return tuple(
+        name
+        for name in names
+        if (name != "run_saved_query" or (saved is not None and bool(saved.queries)))
+        and (name != "top_queries" or top_queries)
+    )
 
 
 def make_server(
@@ -145,6 +152,7 @@ def make_server(
     name: str = DEFAULT_NAME,
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
 ) -> Server:
     """The Server both entry points build the same way: one place for a field it gains tomorrow.
 
@@ -154,7 +162,7 @@ def make_server(
     """
     return Server(
         install_dir,
-        offered=offered_tools(names, saved),
+        offered=offered_tools(names, saved, top_queries=top_queries_offered),
         name=name,
         budget=budget,
         profile=profile,
@@ -233,6 +241,68 @@ def saved_query_tool(
     ]
 
 
+def top_queries_tool(
+    *,
+    offered: bool,
+    properties: dict[str, Any],
+    handle: Callable[[dict[str, Any]], Answer],
+) -> list[Tool]:
+    """top_queries when the environment asked for it, nothing when it did not (ADR 0014).
+
+    The view's query texts are other sessions' work, so the tool is the profile's and the flag's
+    both: an analyst entry with PG_EXPLORER_MCP_TOP_QUERIES set.
+    """
+    if not offered:
+        return []
+    return [
+        Tool(
+            name="top_queries",
+            **tool_text("top_queries"),
+            properties=properties,
+            handler=handle,
+        )
+    ]
+
+
+TOP_QUERIES_LIMIT = 20
+QUERY_TEXT_LIMIT = 120  # a normalized query's text: enough to know it, not to drown the answer
+
+
+def top_queries(db: Database, limit: Any = None) -> list[str]:
+    """The database's heaviest queries by total time, from pg_stat_statements (ADR 0014).
+
+    The texts are normalized — no literals — and still other sessions' work: the tool answers only
+    where the flag asked for it and the role can read the view. A database without the extension,
+    or a role without the grant, is answered with what to do, not with a SQLSTATE.
+    """
+    count = _whole_number(limit, "limit", TOP_QUERIES_LIMIT, 1, TOP_QUERIES_LIMIT)
+    try:
+        rows = db.query(
+            "SELECT query, calls, total_exec_time, mean_exec_time, rows "
+            "FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT :limit",
+            limit=count,
+        )
+    except QueryFailedError as exc:
+        if exc.code == "42P01":
+            raise ToolError(t("top.not_installed")) from exc
+        if exc.code == "42501":
+            raise ToolError(t("top.no_grant")) from exc
+        raise
+    lines = [t("top.intro", limit=count)]
+    for text, calls, total, mean, returned in rows:
+        lines.append(
+            t(
+                "top.line",
+                calls=f"{calls:,}",
+                total=f"{float(total):,.1f}",
+                mean=f"{float(mean):,.2f}",
+                rows=f"{returned:,}",
+                query=shorten(str(text).strip(), QUERY_TEXT_LIMIT).replace("\n", " "),
+            )
+        )
+    return lines
+
+
 def finish(tools: list[Tool], names: Sequence[str], *, budget: int, query_log: QueryLog, **extra: Any) -> list[Tool]:
     """The tools the profile names, in the order they were built, each with the budget, the query log and the rest."""
     present = [tool for tool in tools if tool.name in names]
@@ -264,13 +334,13 @@ def database_of(value: Any) -> str | None:
     return value.strip() or None
 
 
-def limit_property() -> dict[str, Any]:
-    """The limit argument of sample_rows: from one row to the most the tool shows."""
+def limit_property(limit: int = SAMPLE_ROWS_LIMIT, default: int = SAMPLE_ROWS_DEFAULT) -> dict[str, Any]:
+    """A limit argument, from one row to the most the tool shows; sample_rows' unless told its own."""
     return {
         "type": "integer",
         "minimum": 1,
-        "maximum": SAMPLE_ROWS_LIMIT,
-        "description": t("argument.limit", limit=SAMPLE_ROWS_LIMIT, default=SAMPLE_ROWS_DEFAULT),
+        "maximum": limit,
+        "description": t("argument.limit", limit=limit, default=default),
     }
 
 
@@ -586,6 +656,7 @@ def build_tools(
     name: str = DEFAULT_NAME,
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
 ) -> list[Tool]:
     """The tools of this profile, described in the current language, all writing to one query log."""
     query_log = query_log or QueryLog(None)
@@ -600,6 +671,7 @@ def build_tools(
         name=name,
         glossary=glossary,
         saved=saved,
+        top_queries_offered=top_queries_offered,
     )
     analyze = profile == "analyst"
     table = argument("table")
@@ -679,6 +751,11 @@ def build_tools(
             properties={"query": query},
             required=("query",),
             handler=lambda args: run_select(db, args.get("query")),
+        ),
+        *top_queries_tool(
+            offered=top_queries_offered,
+            properties={"limit": limit_property(TOP_QUERIES_LIMIT)},
+            handle=lambda args: top_queries(db, args.get("limit")),
         ),
         *saved_query_tool(
             saved,

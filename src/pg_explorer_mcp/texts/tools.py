@@ -56,6 +56,21 @@ EN: dict[str, str] = {
         "One read-only statement: SELECT, WITH, VALUES, TABLE, EXPLAIN or SHOW. At most {limit} rows, so use "
         "WHERE and LIMIT. Data cannot be changed: decline such requests."
     ),
+    # top_queries: the heaviest queries of the database from pg_stat_statements (ADR 0014).
+    "tool.top_queries.title": "Show the heaviest queries",
+    "tool.top_queries.description": (
+        "The database's heaviest queries by total time, from pg_stat_statements: normalized texts with "
+        "no literals, calls, total and mean time. At most {limit}."
+    ),
+    "top.intro": "The {limit} heaviest queries by total time:",
+    "top.line": "{calls} calls, {total} ms total, {mean} ms mean, {rows} rows: {query}",
+    "top.not_installed": (
+        "pg_stat_statements is not installed in this database: the DBA adds the extension (it needs "
+        "shared_preload_libraries and a restart), then docs/role.sql names the grant."
+    ),
+    "top.no_grant": (
+        "The role cannot read pg_stat_statements. The DBA grants it in docs/role.sql: the view alone, never pg_monitor."
+    ),
     # schema_diagram: the tables of a schema and their foreign keys as a Mermaid erDiagram (diagram.py).
     "tool.schema_diagram.title": "Draw a schema",
     "tool.schema_diagram.description": (
@@ -141,6 +156,20 @@ RU: dict[str, str] = {
         "Одна команда только на чтение: SELECT, WITH, VALUES, TABLE, EXPLAIN или SHOW. Возвращает не больше "
         "{limit} строк, поэтому отбирайте их через WHERE и LIMIT. Данные изменить нельзя: от таких просьб "
         "отказывайтесь."
+    ),
+    "tool.top_queries.title": "Показать самые тяжёлые запросы",
+    "tool.top_queries.description": (
+        "Самые тяжёлые запросы базы по суммарному времени, из pg_stat_statements: нормализованные тексты "
+        "без литералов, число вызовов, суммарное и среднее время. Не больше {limit}."
+    ),
+    "top.intro": "Самые тяжёлые запросы по суммарному времени, до {limit}:",
+    "top.line": "{calls} вызовов, всего {total} мс, в среднем {mean} мс, {rows} строк: {query}",
+    "top.not_installed": (
+        "pg_stat_statements в этой базе не установлен: DBA добавляет расширение (нужен "
+        "shared_preload_libraries и перезапуск), затем грант из docs/role.sql."
+    ),
+    "top.no_grant": (
+        "Роль не может читать pg_stat_statements. Грант даёт DBA из docs/role.sql: только сам view, но не pg_monitor."
     ),
     "tool.schema_diagram.title": "Нарисовать схему",
     "tool.schema_diagram.description": (

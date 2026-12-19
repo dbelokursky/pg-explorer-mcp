@@ -111,6 +111,9 @@ def compose(
         "name": name,
         "glossary": glossary,
         "saved": saved,
+        # top_queries is the profile's and the flag's both (ADR 0014): the texts it shows are other
+        # sessions' work, so nothing offers it until the entry says so out loud.
+        "top_queries_offered": env.get("PG_EXPLORER_MCP_TOP_QUERIES", "").strip().lower() in ("1", "true", "yes", "on"),
     }
     if isinstance(connections, Pool):
         tools = build_stand_tools(connections, INSTALL_DIR, **options)

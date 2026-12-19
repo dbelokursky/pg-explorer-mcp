@@ -140,15 +140,17 @@ def _docker(
     return done
 
 
-def run_args(image: str, env: Mapping[str, str], ports: Sequence[int]) -> list[str]:
+def run_args(image: str, env: Mapping[str, str], ports: Sequence[int], command: Sequence[str] = ()) -> list[str]:
     """What `docker run` is told: detached, removed by Docker when the container exits, labelled as this
-    run's, every port published on the loopback to a port of the host's own choosing."""
+    run's, every port published on the loopback to a port of the host's own choosing. The command, when
+    one is given, is the image's own entrypoint's arguments — postgres server flags, for the image of
+    the tests."""
     args = ["run", "-d", "--rm", "--label", f"{LABEL}={RUN}"]
     for port in ports:
         args += ["-p", f"{HOST}::{port}"]
     for name, value in env.items():
         args += ["-e", f"{name}={value}"]
-    return [*args, image]
+    return [*args, image, *command]
 
 
 def published_port(output: str, container_port: int) -> int:
@@ -168,16 +170,24 @@ def published_port(output: str, container_port: int) -> int:
 class Container:
     """A container once start() ran: every other call goes by its id."""
 
-    def __init__(self, image: str, *, env: Mapping[str, str] | None = None, ports: Sequence[int] = ()) -> None:
+    def __init__(
+        self,
+        image: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        ports: Sequence[int] = (),
+        command: Sequence[str] = (),
+    ) -> None:
         self.image = image
         self.env = dict(env or {})
         self.ports = list(ports)
+        self.command = list(command)
         self.id: str | None = None
 
     def start(self) -> None:
         """`docker run -d`, and the id it answers with. The image is pulled first when it is missing,
         which is what the long timeout is for."""
-        done = _docker(run_args(self.image, self.env, self.ports), timeout=START_TIMEOUT)
+        done = _docker(run_args(self.image, self.env, self.ports, self.command), timeout=START_TIMEOUT)
         self.id = done.stdout.decode("ascii", "replace").strip()
         if not self.id:
             raise DockerError(f"docker run {self.image} printed no container id")

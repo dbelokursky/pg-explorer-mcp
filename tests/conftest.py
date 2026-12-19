@@ -96,6 +96,8 @@ def _start_postgres() -> bool:
                 "POSTGRES_DB": "postgres",
             },
             ports=[5432],
+            # pg_stat_statements needs the preload (ADR 0014); the rest of the tests never learn of it.
+            command=["postgres", "-c", "shared_preload_libraries=pg_stat_statements"],
         )
         container.start()
     except docker_container.DockerError:

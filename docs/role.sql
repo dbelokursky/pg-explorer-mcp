@@ -39,3 +39,12 @@ FROM unnest(string_to_array(:'schemas', ',')) AS schema_name \gexec
 -- Without this grant, db_health reports unknown values for sequences owned by readable table columns.
 -- Example (adapt names): GRANT SELECT ON SEQUENCE app.orders_id_seq TO mcp_agent;
 -- USAGE is unnecessary for diagnostics; never add pg_monitor or pg_read_all_stats for db_health.
+
+-- Optional top_queries (ADR 0014): the heaviest queries from pg_stat_statements, for an analyst
+-- entry started with PG_EXPLORER_MCP_TOP_QUERIES=1. The extension is the DBA's to enable first
+-- (shared_preload_libraries = 'pg_stat_statements' in postgresql.conf, a restart, then
+-- CREATE EXTENSION pg_stat_statements;). A fresh PostgreSQL grants the view to PUBLIC; on one
+-- that revoked it, this grant gives it to the agent's role alone — the view, never pg_monitor or
+-- pg_read_all_stats: they show other sessions' query texts beyond this view.
+-- Uncomment after adapting the role name:
+-- GRANT SELECT ON pg_stat_statements TO :"role";

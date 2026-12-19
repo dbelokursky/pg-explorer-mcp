@@ -58,14 +58,14 @@ def test_unknown_profile_falls_back_to_the_strictest_with_a_warning() -> None:
     assert "warning: PG_EXPLORER_MCP_PROFILE='admin'" in status
 
 
-# run_saved_query is offered only when the group saved queries (queries.py): its place in the list,
-# not its presence, is what the profile decides.
-OFFERED_WITHOUT_SAVED = tuple(name for name in PROFILES["analyst"] if name != "run_saved_query")
+# run_saved_query is offered only when the group saved queries (queries.py), top_queries only when the
+# environment asks for it (ADR 0014): their place in the list, not their presence, is what the profile decides.
+CONDITIONAL = ("run_saved_query", "top_queries")
 
 
 @pytest.mark.parametrize(("profile", "names"), PROFILES.items())
 def test_each_profile_offers_its_tools_in_a_fixed_order(profile: str, names: tuple[str, ...]) -> None:
-    assert tuple(tools_for(profile)) == tuple(name for name in names if name != "run_saved_query")
+    assert tuple(tools_for(profile)) == tuple(name for name in names if name not in CONDITIONAL)
 
 
 def test_saved_queries_add_their_tool_where_the_profile_says(tmp_path: Path) -> None:
@@ -73,7 +73,23 @@ def test_saved_queries_add_their_tool_where_the_profile_says(tmp_path: Path) -> 
     file.write_text("[one]\nquery = SELECT 1\n", encoding="utf-8")
     saved = SavedQueries.from_env({"PG_EXPLORER_MCP_QUERIES_FILE": str(file)})
     tools = build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="analyst", saved=saved)
-    assert tuple(tool.name for tool in tools) == PROFILES["analyst"]
+    assert tuple(tool.name for tool in tools) == tuple(name for name in PROFILES["analyst"] if name != "top_queries")
+
+
+def test_the_flag_adds_top_queries_to_the_analyst_alone() -> None:
+    """PG_EXPLORER_MCP_TOP_QUERIES is the profile's and the flag's both (ADR 0014): the texts the tool
+    shows are other sessions' work, so nothing offers it until the entry says so out loud."""
+    analyst = build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="analyst", top_queries_offered=True)
+    assert tuple(tool.name for tool in analyst) == tuple(
+        name
+        for name in PROFILES["analyst"]
+        if name != "run_saved_query"  # no queries.conf in this test
+    )
+    explore = build_tools(Database({"PGPORT": "not-a-number"}), str(ROOT), profile="explore", top_queries_offered=True)
+    assert "top_queries" not in tuple(tool.name for tool in explore)
+    status = by_name(analyst)["status"].call({})
+    assert "top_queries" in next(line for line in status.splitlines() if line.startswith("profile: "))
+    assert "top_queries" not in tools_for("analyst")
 
 
 def test_status_keeps_naming_the_conditional_tool_the_builder_offered(tmp_path: Path) -> None:
