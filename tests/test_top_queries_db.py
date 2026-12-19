@@ -1,7 +1,10 @@
 """top_queries against a real PostgreSQL with pg_stat_statements (ADR 0014).
 
-The container the run starts carries the preload; a server named by PG* without it (CI's service
-containers among them) skips this file — the two refusals are covered without a database, in
+The container the run starts carries the preload; a server named by PG* without it — CI's Windows
+leg, a service container — skips this file, for CREATE EXTENSION succeeds without the preload and
+only the view refuses. The extension lives in the database for the length of this module only
+(pytest-randomly runs the modules in any order): left in, its objects in public would surface in
+every other module's listings. The two refusals are covered without a database, in
 tests/test_top_queries.py."""
 
 from __future__ import annotations
@@ -31,11 +34,23 @@ def extension(admin: pg8000.native.Connection) -> Iterator[None]:
         admin.run("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
     except pg8000.exceptions.DatabaseError as exc:
         pytest.skip(f"pg_stat_statements is not available on this server ({exc})")
+    # The CREATE succeeds without the preload too; the view refuses only when asked (55000). The
+    # setting is what says whether this server can be asked at all, not the CREATE's outcome.
+    # (pg8000's run answers rows, never a scalar: the one value comes out of the one row.)
+    loaded = admin.run(
+        "SELECT position('pg_stat_statements' IN coalesce(current_setting('shared_preload_libraries', true), '')) > 0"
+    )[0][0]
+    if not loaded:
+        # What the CREATE did must not outlive the skip: the extension's objects in public would
+        # surface in every other module's listings.
+        admin.run("DROP EXTENSION pg_stat_statements")
+        pytest.skip("the server runs without shared_preload_libraries=pg_stat_statements")
     # A fresh PostgreSQL grants the view to PUBLIC; the grant of role.sql matters on a hardened
-    # server that revoked it. This is one for the length of the test, PUBLIC's own back after.
+    # server that revoked it. This one is revoked for the length of the module — and dropped with
+    # the extension at its end, so no other module sees either.
     admin.run("REVOKE SELECT ON pg_stat_statements FROM PUBLIC")
     yield
-    admin.run("GRANT SELECT ON pg_stat_statements TO PUBLIC")
+    admin.run("DROP EXTENSION pg_stat_statements")
 
 
 @pytest.mark.usefixtures("extension")

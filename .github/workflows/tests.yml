@@ -211,20 +211,12 @@ jobs:
           # the whole suite, containers included, and no longer do.
           - postgres: "16"
             python: "3.9"
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      PG_EXPLORER_MCP_IT: "1"
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: postgres
-      PGDATABASE: postgres
+      # The PostgreSQL of these legs is the container conftest.py starts, image from this variable:
+      # it carries the pg_stat_statements preload top_queries reads the view through, which a
+      # services container cannot — GitHub gives one no command. No PG* variables and no
+      # PG_EXPLORER_MCP_IT, so the run takes nobody's database but starts its own.
+      PG_EXPLORER_MCP_IT_IMAGE: postgres:${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -234,6 +226,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
+      - name: Docker, which starts the PostgreSQL of these legs
+        # A daemon that is not there would leave every integration test skipped, green and empty;
+        # it fails here instead, where the name says what is broken.
+        run: docker info
       - run: uv sync --locked
       - name: pgbouncer, for the tests through a pooler in transaction mode
         # The image's package index is older than the mirror (libevent 404 on 2026-12-06): refresh it first.
