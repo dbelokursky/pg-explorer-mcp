@@ -742,7 +742,7 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
     The first survives the cut of a small answer budget (budget.Keep): it is what the answer is asked for,
     and install.py reads it to tell whether the server is ready (ready, below).
     """
-    return [
+    lines = [
         Keep(t("status.connected", database=info["database"], user=info["user"], version=info["server_version"])),
         t(
             "status.limits",
@@ -752,6 +752,11 @@ def connected_lines(info: Mapping[str, str], budget: int) -> list[str]:
             budget=budget,
         ),
     ]
+    if info.get("is_superuser") == "on":
+        # The read-only role of docs/role.sql is the first layer of the defence (ADR 0002); a superuser
+        # says it is not there, whatever the two layers below still hold.
+        lines.append(t("status.superuser"))
+    return lines
 
 
 def ready(status: str) -> bool:

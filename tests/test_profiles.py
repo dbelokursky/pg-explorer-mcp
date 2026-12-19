@@ -7,7 +7,7 @@ import pytest
 from pg_explorer_mcp.db import Database
 from pg_explorer_mcp.glossary import Glossary
 from pg_explorer_mcp.queries import SavedQueries
-from pg_explorer_mcp.tools import PROFILES, Tool, build_tools, profile_from_env
+from pg_explorer_mcp.tools import PROFILES, Tool, build_tools, connected_lines, profile_from_env
 from tests.helpers import ROOT, by_name, write
 
 
@@ -15,6 +15,27 @@ def tools_for(profile: str, warning: str | None = None) -> dict[str, Tool]:
     database = Database({"PGPORT": "not-a-number"})  # never connects: building tools needs no database
     warnings = [warning] if warning else []
     return {tool.name: tool for tool in build_tools(database, str(ROOT), profile=profile, warnings=warnings)}
+
+
+def test_the_status_warns_when_the_role_is_a_superuser() -> None:
+    """The read-only role of docs/role.sql is the first layer of the defence (ADR 0002); a superuser says
+    it is not there, and the status says so — and stays quiet for an ordinary role, and for an info
+    that carries no verdict at all."""
+    base = {
+        "database": "shop",
+        "user": "agent",
+        "server_version": "16.4",
+        "read_only": "on",
+        "statement_timeout": "5s",
+    }
+    plain = connected_lines({**base, "is_superuser": "off"}, 8000)
+    root = connected_lines({**base, "is_superuser": "on"}, 8000)
+    assert len(plain) == 2
+    assert root[2:] == [
+        "warning: the role connects as a superuser. Give the agent the read-only role of docs/role.sql "
+        "instead: for a superuser, READ ONLY is not the boundary it is for an ordinary role"
+    ]
+    assert connected_lines(base, 8000) == plain
 
 
 @pytest.mark.parametrize(
