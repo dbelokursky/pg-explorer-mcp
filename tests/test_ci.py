@@ -94,3 +94,22 @@ def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -
     assert paths, "release.yml filters its pull requests by no path: the paragraph says why it does"
     release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Выпуск\n", 1)[1]
     assert [path for path in paths if path not in release] == []
+
+
+def test_the_unit_job_leaves_the_integration_to_the_integration_job() -> None:
+    """The unit legs ran the whole suite, each with a PostgreSQL container of its own, repeating the
+    integration job's. Python 3.9 — the minimum, and the one no unit leg exercises any more — meets
+    the base through its own leg of the integration matrix, on the 16 the coverage run takes."""
+    unit = job("unit")
+    assert 'pytest -m "not integration"' in unit
+    integration = job("integration")
+    assert '- postgres: "16"\n            python: "3.9"' in integration
+    assert "python-version: ${{ matrix.python }}" in integration
+
+
+@pytest.mark.parametrize("name", ["audit.yml", "codeql.yml"])
+def test_a_new_run_cancels_the_one_it_supersedes(name: str) -> None:
+    """A push that supersedes a CodeQL scan in flight left it running its minutes out; the weekly run
+    is its own group, as tests.yml's night run is."""
+    assert "cancel-in-progress: true" in text(name)
+    assert "github.event_name == 'schedule' && 'night'" in text(name)

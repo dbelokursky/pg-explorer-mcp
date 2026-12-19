@@ -116,7 +116,9 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest -m "not integration"
+        # The integration job runs those, against a PostgreSQL each; a unit leg used to start a
+        # container of its own and repeat it. Python 3.9 meets the base through the 3.9 leg there.
 
   client:
     # A real MCP client, Qwen Code (the open-source base of GigaCode CLI), without a model:
@@ -196,6 +198,12 @@ jobs:
         # 13 is past its end of life but still runs in many companies; coverage is measured on 16.
         # A pull request takes the oldest, the newest and 16; the whole set takes them all.
         postgres: ${{ github.event_name != 'pull_request' && fromJSON('["13", "14", "15", "16", "17", "18"]') || fromJSON('["13", "16", "18"]') }}
+        python: ["3.14"]
+        include:
+          # The oldest Python against the base the coverage run takes: the unit legs used to give 3.9
+          # the whole suite, containers included, and no longer do.
+          - postgres: "16"
+            python: "3.9"
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -217,6 +225,7 @@ jobs:
           persist-credentials: false  # no push follows
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
       - name: pgbouncer, for the tests through a pooler in transaction mode
@@ -224,7 +233,13 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pgbouncer
       - name: all tests with coverage
         if: matrix.postgres == '16'
-        run: uv run pytest --cov --cov-report=term-missing
+        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+      - name: the coverage report as an artifact
+        if: matrix.postgres == '16'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-python-${{ matrix.python }}
+          path: coverage.xml
       - name: integration tests
         if: matrix.postgres != '16'
         run: uv run pytest -m integration
