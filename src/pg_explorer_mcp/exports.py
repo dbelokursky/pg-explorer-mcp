@@ -598,7 +598,7 @@ def prepare(
         passfile = str(Path(pgpass_path(env)).expanduser().resolve())
         servers = registry_files(env)[0].parent / "pgadmin-servers.json"
         next_step = t(NEXT[tool], path=servers, passfile=passfile)
-        return Export(tool, list(items), [(servers, pgadmin(items, passfile))], next_step)
+        return Export(tool, list(items), [(servers, pgadmin(items, passfile))], next_step, _one_port_notes(items))
     if tool == "pg-service":
         return _service_export(items, env)
     return _editor_export(tool, items, env, home, editor)
@@ -658,7 +658,26 @@ def _editor_export(tool: str, items: Sequence[Connection], env: Mapping[str, str
         snippet = json.dumps(change(items, {}), indent=4, ensure_ascii=False)
         raise ExportRefusedError(t("export.not_json", path=path, snippet=snippet))
     text = json.dumps(change(items, settings), indent=4, ensure_ascii=False) + "\n"
-    return Export(tool, list(items), [(path, text)], t(NEXT[tool]))
+    notes = _sqltools_notes(items) if tool == "sqltools" else _one_port_notes(items)
+    return Export(tool, list(items), [(path, text)], t(NEXT[tool]), notes)
+
+
+def _one_port_notes(items: Sequence[Connection]) -> list[str]:
+    """What one_port could not keep whole, for the preview: the tool's Port field takes one number."""
+    lost = [item for item in items if len({port for _, port in item.hosts}) > 1]
+    return [t("export.one_port_lost", count=len(lost))] if lost else []
+
+
+def _sqltools_notes(items: Sequence[Connection]) -> list[str]:
+    """What SQLTools cannot take along, for the preview: node-postgres has one host and no sslmode."""
+    notes = []
+    many = [item for item in items if len(item.hosts) > 1]
+    if many:
+        notes.append(t("export.sqltools_first_host", count=len(many)))
+    plain = [item for item in items if not item.sslmode]
+    if plain:
+        notes.append(t("export.sqltools_no_tls", count=len(plain)))
+    return notes
 
 
 def editor_settings(env: Mapping[str, str], home: Path, editor: str) -> Path:
