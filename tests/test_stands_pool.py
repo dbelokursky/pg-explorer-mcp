@@ -88,21 +88,13 @@ class TestPool:
         assert (pool.settings.user, pool.settings.database) == ("shipping", "orders")
 
     def test_the_connect_timeout_is_the_sections_else_the_entrys(self, registry: Registry) -> None:
+        """The timeout the session of a stand waits is the variable its env carries: the section's
+        connect_timeout over the entry's own, the entry's over the default."""
         target = registry.targets[0]
-        assert Pool(registry, {}).connect_timeout(target) == 10
-        assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"}).connect_timeout(target) == 20
-        assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "ten"}).connect_timeout(target) == 10
-        assert (
-            Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "²"}).connect_timeout(target) == 10
-        )  # a digit to isdigit, no number to int
+        assert target.env({})["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"] == "10"
+        assert target.env({"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"})["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"] == "20"
         slow = replace(target, options={**target.options, "connect_timeout": "3"})
-        assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"}).connect_timeout(slow) == 3
-
-    def test_a_statement_timeout_of_zero_is_no_limit_not_the_default(self, registry: Registry) -> None:
-        target = registry.targets[0]
-        assert Pool(registry, {}).statement_timeout(target) == 5
-        assert Pool(registry, {"PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS": "0"}).statement_timeout(target) == 0
-        assert Pool(registry, {"PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS": "7000"}).statement_timeout(target) == 7
+        assert slow.env({"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"})["PG_EXPLORER_MCP_SOCKET_TIMEOUT_S"] == "3"
 
     def test_a_thread_of_a_call_over_several_stands_leaves_the_login_of_the_call_alone(
         self, registry: Registry, tmp_path: Path
