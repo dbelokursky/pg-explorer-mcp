@@ -616,7 +616,12 @@ def _dbeaver_export(items: Sequence[Connection], env: Mapping[str, str], home: P
     fresh = not_in_dbeaver(items, in_dbeaver(folder))
     notes = [t("export.present_dbeaver", count=len(items) - len(fresh))] if len(fresh) < len(items) else []
     path = folder / DBEAVER_FILE
-    files = [(path, dbeaver(fresh, read_settings(path)))] if fresh else []
+    settings = read_settings(path)
+    if settings is None:
+        # The file is ours to rewrite, but one that cannot be read is not ours to judge: as the settings of
+        # an editor, it is left alone rather than replaced by a fresh one without what it held.
+        raise ExportRefusedError(t("export.ours_not_json", path=path))
+    files = [(path, dbeaver(fresh, settings))] if fresh else []
     return Export("dbeaver", fresh, files, t(NEXT["dbeaver"]), notes)
 
 
