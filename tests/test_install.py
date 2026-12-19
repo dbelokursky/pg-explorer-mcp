@@ -456,3 +456,33 @@ def test_a_closed_terminal_ends_the_offer_of_the_other_clients(
     install.offer_clients("pg", install.server_entry(), besides="gigacode")
     assert capsys.readouterr().out == ""  # neither the hint nor a traceback: the terminal is gone
     assert not (tmp_path / ".cursor" / "mcp.json").exists()
+
+
+def test_an_option_given_before_the_subcommand_survives_it() -> None:
+    """A subparser parses into a fresh namespace whose keys are copied over the parent's, defaults
+    included: without SUPPRESS, `--client qwen import …` would come out as the subcommand's own
+    `gigacode`, and the command would write where the user did not ask it to."""
+    args = install.build_parser().parse_args(
+        ["--client", "qwen", "--profile", "analyst", "--print", "import", "dbeaver"]
+    )
+    assert args.client == "qwen"
+    assert args.profile == "analyst"
+    assert args.print is True
+
+
+def test_the_same_option_after_the_subcommand_wins_over_the_one_before_it() -> None:
+    args = install.build_parser().parse_args(["--client", "qwen", "import", "dbeaver", "--client", "cursor"])
+    assert args.client == "cursor"
+
+
+def test_the_command_line_defaults_survive_the_subcommand() -> None:
+    args = install.build_parser().parse_args(["import", "dbeaver"])
+    assert (args.client, args.profile, args.print) == ("gigacode", None, False)
+
+
+def test_lang_given_before_the_export_and_password_commands_survives_them() -> None:
+    """`--lang` of export and password brings no default of its own either: what the command line
+    parsed before the command is what the command sees."""
+    export = install.build_parser().parse_args(["--lang", "en", "export", "pg-service"])
+    password = install.build_parser().parse_args(["--lang", "ru", "password", "--move"])
+    assert (export.lang, password.lang) == ("en", "ru")
