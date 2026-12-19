@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -135,8 +136,15 @@ def check(entry: dict[str, Any]) -> bool:
         print(t("install.no_answer"))
         print(proc.stderr.decode("utf-8", "replace").strip())
         return False
-    text: str = status["result"]["content"][0]["text"]
-    print(t("install.protocol", version=initialize["result"]["protocolVersion"]))
+    # A reply the shape of which is not what the protocol says — no content, no text in it — cannot
+    # say the server is up: it is answered the same way as no reply at all, not with a traceback.
+    content = status["result"].get("content")
+    text = content[0].get("text", "") if isinstance(content, list) and content and isinstance(content[0], dict) else ""
+    print(t("install.protocol", version=initialize["result"].get("protocolVersion", "?")))
+    if not text:
+        print(t("install.no_answer"))
+        print(proc.stderr.decode("utf-8", "replace").strip())
+        return False
     print(text)
     return ready(text)
 
@@ -145,6 +153,18 @@ def _name(value: str) -> str:
     if not NAME.fullmatch(value):
         raise argparse.ArgumentTypeError(t("install.bad_name", name=value))
     return value
+
+
+def shell_word(value: str | Path) -> str:
+    r"""A path as a printed command needs it: quoted where the shell of the platform would split it.
+
+    The commands are printed to be pasted back (`C:\Program Files\...` of an interpreter, a checkout
+    under a folder with a space), and a word the shell splits is a command that stops working.
+    """
+    text = str(value)
+    if os.name == "nt":
+        return f'"{text}"' if " " in text else text  # the terminal of Windows takes a double-quoted path
+    return shlex.quote(text)
 
 
 def main(argv: list[str]) -> int:
@@ -247,7 +267,13 @@ def offer_clients(name: str, entry: dict[str, Any], *, besides: str) -> None:
             install_into(client.key, name, entry)
         return
     keys = "|".join(client.key for client in found)
-    print(t("clients.offer_hint", name=name, command=f"{sys.executable} {ROOT / 'install.py'} --client {keys}"))
+    print(
+        t(
+            "clients.offer_hint",
+            name=name,
+            command=f"{shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} --client {keys}",
+        )
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -454,6 +480,10 @@ def _move_password(env: dict[str, str], store: passwords.Passwords, logins: list
         if password is not None:
             found[login] = password
     if not found:
+        if passwords.open_to_others(passfile):
+            # The lines may all be there: libpq does not read a file this open, and neither did the move.
+            print(t("install.pgpass_open", path=passfile))
+            return 1
         print(t("install.nothing_to_move", login=named))
         return 1
     if _saved(store, found, named):
@@ -543,7 +573,7 @@ def offer_import(language: str) -> None:
         found["datagrip"] = t("import.found_datagrip", paths=", ".join(map(str, jetbrains)))
     if not found:
         return
-    command = f"{sys.executable} {ROOT / 'install.py'} import"
+    command = f"{shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} import"
     if not sys.stdin.isatty():
         for source, where in found.items():
             print(t("import.found", where=where, command=f"{command} {source} --lang {language}"))
@@ -699,7 +729,7 @@ def offer_export(*, besides: str | None = None) -> None:
     print(t("export.offer_hint"))
     for export, editor in ready:
         option = f" --editor {editor}" if editor and editor != "vscode" else ""
-        print(f"  {sys.executable} {ROOT / 'install.py'} export {export.tool}{option} --write")
+        print(f"  {shell_word(sys.executable)} {shell_word(ROOT / 'install.py')} export {export.tool}{option} --write")
 
 
 def _export_now(tool: str, items: list[exports.Connection], editor: str) -> None:

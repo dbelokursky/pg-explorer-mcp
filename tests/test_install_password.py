@@ -193,6 +193,26 @@ class TestPassword:
             f"the password file has no line for {self.LOGIN}: nothing to move",
         )
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="permission bits are a POSIX thing")
+    def test_move_names_a_password_file_that_libpq_ignores_for_its_permissions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        own_password_store: Memory,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The line is in the file, but with 0644 libpq reads none of it: saying "nothing to move" would
+        send the user looking for a line that is right there."""
+        passfile = tmp_path / "pgpass"
+        passfile.write_text("db.example:5432:orders:billing:m0ved-secret\n", encoding="utf-8")
+        passfile.chmod(0o644)
+        monkeypatch.setenv("PGPASSFILE", str(passfile))
+        assert install.main(["password", "--move"]) == 1
+        out = capsys.readouterr().out
+        assert f"chmod 600 {passfile}" in out
+        assert "nothing to move" not in out
+        assert own_password_store.text == ""
+
     def test_without_a_store_on_this_system_nothing_can_be_written(
         self, monkeypatch: pytest.MonkeyPatch, own_password_store: Memory, capsys: pytest.CaptureFixture[str]
     ) -> None:

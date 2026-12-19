@@ -140,13 +140,22 @@ def pgpass_path(env: Mapping[str, str]) -> str:
     return str(Path.home() / ".pgpass")
 
 
+def open_to_others(path: str) -> bool:
+    """Whether the password file is there for group or others to read too: libpq ignores such a file."""
+    if sys.platform == "win32":
+        return False  # no permission bits to look at: the ACLs of NTFS are another matter
+    try:
+        return bool(Path(path).stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO))
+    except OSError:
+        return False
+
+
 def read_pgpass(path: str, host: str, port: int, database: str, user: str) -> str | None:
     """Look a password up in the libpq password file the way libpq does."""
-    passfile = Path(path)
     try:
-        if sys.platform != "win32" and passfile.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        if open_to_others(path):
             return None  # like libpq, ignore a password file that others can read
-        lines = passfile.read_text(encoding="utf-8").splitlines()
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return None
     return matches(lines, host, port, database, user)
