@@ -68,6 +68,28 @@ def test_export_pgpass_writes_into_the_password_file_what_the_store_has(
     assert service.exists()
 
 
+def test_export_pgpass_writes_passwords_when_the_tool_has_nothing_left_to_add(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    unreachable_env: dict[str, str],
+    own_password_store: Memory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The second `export pg-service --write --pgpass`, with every section already in the service file, still
+    writes the passwords: an export with no files of its own used to return before the --pgpass branch."""
+    stands_home(monkeypatch, tmp_path, unreachable_env)
+    assert install.main(["export", "pg-service", "--write", "--lang", "en"]) == 0
+    capsys.readouterr()
+    passfile = tmp_path / "pgpass"
+    line = passwords.line_of(("dev7-db.example", "5432", "orders", "billing"), "s3cret")
+    own_password_store.text = line + "\n"
+    argv = ["export", "pg-service", "--write", "--pgpass", "--lang", "en"]
+    assert install.main(argv) == 0
+    out = capsys.readouterr().out
+    assert f"1 passwords are in {passfile}" in out
+    assert passfile.read_text(encoding="utf-8") == line + "\n"
+
+
 def test_export_pgpass_leaves_the_password_file_alone_when_the_store_has_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unreachable_env: dict[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:

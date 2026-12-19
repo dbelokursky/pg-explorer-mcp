@@ -591,7 +591,9 @@ def _export_of(args: argparse.Namespace) -> Callable[[], int]:
         for line in [*warnings, *exports.preview(export)]:
             print(line)
         if not export.files:
-            return 0
+            # --pgpass asks for the passwords whatever the tool has to add: a tool that already has every
+            # connection is no reason for the password file to stay without them.
+            return _write_pgpass(items) if args.write and args.pgpass else 0
         if not args.write:
             print(t("export.dry_run"))
             return 0
