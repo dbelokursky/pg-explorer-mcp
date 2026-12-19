@@ -162,6 +162,27 @@ class Counters:
             self.rows += rows
 
 
+# The rows of the call this code runs in, apart from the pool's totals; set by a tool's call (see
+# rows_of_call), carried into every stand's thread by the context copy the thread starts with.
+_rows_of_call: ContextVar[Counters | None] = ContextVar("pg_explorer_mcp_rows_of_call", default=None)
+
+
+@contextlib.contextmanager
+def rows_of_call(counters: Counters | None) -> Iterator[Counters | None]:
+    """Count the rows read inside as this call's own, however the pool's windows fall.
+
+    The query log's line of a call says how many rows it read: with only the pool's running totals,
+    a stand's thread finishing late — after its call answered, before its own deadline — would add
+    to whatever call runs then. These counters follow the call's context instead. None counts for
+    no call: a mark made by hand, or a log that is off.
+    """
+    token = _rows_of_call.set(counters)
+    try:
+        yield counters
+    finally:
+        _rows_of_call.reset(token)
+
+
 @dataclass(frozen=True)
 class Endpoint:
     """One host of the settings, with its port, the password for that host and where the password came from.
@@ -337,8 +358,21 @@ class Database:
         columns, rows, more, heavy = self._transact(body)
         returned = rows[:max_rows]
         if not overdue():  # rows that arrive after the call has answered count for no call
-            self._counters.count(len(returned))
+            self._counted(len(returned))
         return Rows(columns, returned, more or len(rows) > max_rows, heavy)
+
+    def _counted(self, rows: int) -> None:
+        """Rows into the pool's totals and the call's own: the window they land in is not whose they are.
+
+        A stand's thread may finish its statement after its call has answered but before its own
+        deadline: the pool's counters then grow inside the window of whatever call runs next, and
+        that call's line would count rows it never saw. The call's own counters travel with the
+        call's context, of which the stand's thread carries a copy.
+        """
+        self._counters.count(rows)
+        mine = _rows_of_call.get()
+        if mine is not None:
+            mine.count(rows)
 
     def server_info(self) -> dict[str, str]:
         """Database, role, version, read-only flag and statement timeout, as status shows them."""
