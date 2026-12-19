@@ -462,10 +462,12 @@ class TestOfflineTools:
         self, pool: Pool, profile: str
     ) -> None:
         names = [tool.name for tool in build_stand_tools(pool, str(ROOT), profile=profile)]
-        # run_saved_query appears only when the group saved queries: without a file it is not offered.
-        assert names == [name for name in STAND_PROFILES[profile] if name != "run_saved_query"]
+        # run_saved_query appears only when the group saved queries, top_queries only when the flag
+        # asked for it: without a file and a flag neither is offered.
+        conditional = ("run_saved_query", "top_queries")
+        assert names == [name for name in STAND_PROFILES[profile] if name not in conditional]
         assert [name for name in names if name not in STAND_ONLY_TOOLS] == [
-            name for name in PROFILES[profile] if name != "run_saved_query"
+            name for name in PROFILES[profile] if name not in conditional
         ]
         assert [names[names.index(after) + 1] for after in STAND_ONLY_TOOLS.values()] == list(STAND_ONLY_TOOLS)
 

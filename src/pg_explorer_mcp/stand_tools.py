@@ -49,6 +49,7 @@ from .tools import (
     PROFILES,
     RUN_SELECT_LIMIT,
     SEARCH_LIMIT,
+    TOP_QUERIES_LIMIT,
     Answer,
     NothingLine,
     Server,
@@ -79,6 +80,8 @@ from .tools import (
     status_frame,
     store_lines,
     tool_text,
+    top_queries,
+    top_queries_tool,
 )
 
 T = TypeVar("T")
@@ -125,6 +128,7 @@ def build_stand_tools(
     name: str = DEFAULT_NAME,
     glossary: Glossary | None = None,
     saved: SavedQueries | None = None,
+    top_queries_offered: bool = False,
 ) -> list[Tool]:
     """The tools of this profile for the stands of the pool's registry."""
     names = STAND_PROFILES[profile]
@@ -139,6 +143,7 @@ def build_stand_tools(
         name=name,
         glossary=glossary,
         saved=saved,
+        top_queries_offered=top_queries_offered,
     )
     analyze = profile == "analyst"
     stand = argument("stand", stands=_stands_named(pool.registry))
@@ -251,6 +256,16 @@ def build_stand_tools(
             properties={"stand": stand, "stands": stands, "schema": data_schema, "database": database, "query": query},
             required=("schema", "query"),
             handler=lambda args: stand_run(pool, args),
+        ),
+        *top_queries_tool(
+            offered=top_queries_offered,
+            properties={
+                "stand": stand,
+                "schema": data_schema,
+                "database": database,
+                "limit": limit_property(TOP_QUERIES_LIMIT),
+            },
+            handle=lambda args: stand_top_queries(pool, args),
         ),
         *saved_query_tool(
             saved,
@@ -657,6 +672,12 @@ def _saved(pool: Pool, target: Target, args: Arguments, saved: SavedQueries) -> 
     others = [other for other in pool.registry.of_stand(target.stand) if other.database == target.database]
     schemas = [other.schema for other in others] if len({other.login for other in others}) > 1 else None
     return run_saved_query(pool.database(target), saved, args.get("name"), schemas)
+
+
+def stand_top_queries(pool: Pool, args: Arguments) -> list[str]:
+    """The heaviest queries of one stand's database, read under the login of the schema named."""
+    target = _required_target(pool, args)
+    return [target.label, *top_queries(pool.database(target), args.get("limit"))]
 
 
 def stand_run(pool: Pool, args: Arguments) -> list[str]:

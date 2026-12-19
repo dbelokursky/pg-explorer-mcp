@@ -57,6 +57,7 @@ stdio, например Claude Code или Qwen Code. Работает на Pyth
 | `explain_query` | план запроса без выполнения; в профиле `analyst` — и с реальным временем (`ANALYZE`) | `explore`, `analyst` |
 | `run_select` | один запрос только на чтение: `SELECT`, `WITH … SELECT`, `VALUES`, `TABLE`, `EXPLAIN`, `SHOW` | `analyst` |
 | `run_saved_query` | один из записанных группой в `queries.conf` запросов, по имени; неизвестное имя перечисляет их | `explore`, `analyst` |
+| `top_queries` | самые тяжёлые по суммарному времени запросы базы из `pg_stat_statements`: тексты без литералов, число вызовов, времена, строки ([ADR 0014](docs/adr/0014-top-queries.md)) | `analyst`, при `PG_EXPLORER_MCP_TOP_QUERIES=1` |
 
 Профиль выбирает администратор группы при установке: [подробнее](#профили-групп).
 
@@ -1027,6 +1028,7 @@ Refused by the SQL check (2)
 | `PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS` | `5000` | таймаут одного запроса в миллисекундах |
 | `PG_EXPLORER_MCP_LOG_LEVEL` | `INFO` | подробность журнала в stderr: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `PG_EXPLORER_MCP_QUERY_LOG` | — (выключен) | абсолютный путь к файлу [журнала запросов](#журнал-запросов) |
+| `PG_EXPLORER_MCP_TOP_QUERIES` | — (выключен) | `1`: в профиле analyst появляется `top_queries` — самые тяжёлые запросы из pg_stat_statements ([ADR 0014](docs/adr/0014-top-queries.md); грант — в [role.sql](docs/role.sql)) |
 | `PG_EXPLORER_MCP_NAME` | `pg` | имя записи, которое показывает `status`; его пишет `install.py --name` |
 | `PG_EXPLORER_MCP_SOCKET_TIMEOUT_S` | `30`, для стендов `10` | сколько секунд ждать нового подключения; открытый сокет ждёт не меньше таймаута запроса плюс 5 секунд |
 | `PG_EXPLORER_MCP_STANDS` | — (выключено) | `*` или шаблоны имён стендов вроде `dev*,ift2`: одна запись для [многих стендов](#много-стендов) |
