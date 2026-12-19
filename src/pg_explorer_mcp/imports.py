@@ -174,6 +174,8 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
     """The host:port pairs of a list such as "h1:6544,h2": a host without a port of its own takes the default.
 
     An IPv6 address loses its brackets, [::1]:5432 being ::1 with the port 5432: libpq takes it bare.
+    A bare IPv6 address ("::1", "2001:db8::1") is a whole host with the default port: its colons are
+    the address's own, not the one a port would stand behind — only a bracketed address may carry one.
     """
     pairs = []
     for raw in text.split(","):
@@ -181,7 +183,7 @@ def _endpoints(text: str, default_port: str) -> list[tuple[str, str]]:
         if not item:
             continue
         name, colon, number = item.rpartition(":")
-        if colon and name and number.isdigit():
+        if colon and name and number.isdigit() and (name.startswith("[") or ":" not in name):
             pairs.append((name, number))
         else:
             pairs.append((item, default_port))
