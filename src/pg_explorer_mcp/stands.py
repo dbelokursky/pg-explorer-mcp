@@ -248,6 +248,15 @@ class Registry:
             )
         return stands
 
+    def unknown_database(self, stand: str, database: str) -> StandError:
+        """The error of a database this stand does not hold, naming the ones it does.
+
+        The one reading of the rule: the login of a schema (target) and the database argument of the
+        stands' tools (_databases in stand_tools) refuse the same way, whatever asks.
+        """
+        known = ", ".join(name for name, _ in by_database(self.of_stand(stand)))
+        return StandError(t("stands.unknown_database", stand=stand, database=database, databases=known))
+
     def target(self, stand: str, schema: str | None, database: str | None = None) -> Target:
         """The connection for a schema of a stand; database only matters when the schema repeats.
 
@@ -269,8 +278,7 @@ class Registry:
                     t("stands.schema_elsewhere", stand=stand, schema=schema, database=database, databases=databases)
                 )
             if not chosen:
-                databases = ", ".join(name for name, _ in by_database(self.of_stand(stand)))
-                raise StandError(t("stands.unknown_database", stand=stand, database=database, databases=databases))
+                raise self.unknown_database(stand, database)
             matches = [target for target in matches if target in chosen]
         if len(matches) == 1:
             return matches[0]
