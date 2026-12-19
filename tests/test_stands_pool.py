@@ -98,6 +98,12 @@ class TestPool:
         slow = replace(target, options={**target.options, "connect_timeout": "3"})
         assert Pool(registry, {"PG_EXPLORER_MCP_SOCKET_TIMEOUT_S": "20"}).connect_timeout(slow) == 3
 
+    def test_a_statement_timeout_of_zero_is_no_limit_not_the_default(self, registry: Registry) -> None:
+        target = registry.targets[0]
+        assert Pool(registry, {}).statement_timeout(target) == 5
+        assert Pool(registry, {"PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS": "0"}).statement_timeout(target) == 0
+        assert Pool(registry, {"PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS": "7000"}).statement_timeout(target) == 7
+
     def test_a_thread_of_a_call_over_several_stands_leaves_the_login_of_the_call_alone(
         self, registry: Registry, tmp_path: Path
     ) -> None:

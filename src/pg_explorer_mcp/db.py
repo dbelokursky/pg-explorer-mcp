@@ -660,6 +660,11 @@ def socket_timeout(settings: Settings) -> int:
     Past the statement timeout, so a slow statement fails with its own error. A socket that gave
     up first would drop the session, and query() would run the statement again.
     """
+    if settings.statement_timeout_ms <= 0:
+        # No statement limit: there is nothing for the socket to outlive, and the grace of a statement
+        # that does not exist would cut a slow one off with a host-down lie and a second run of what
+        # already ran. The socket waits what its own setting says, as it does while connecting.
+        return connect_timeout(settings)
     return max(connect_timeout(settings), settings.statement_timeout_ms // 1000 + STATEMENT_GRACE_S)
 
 
