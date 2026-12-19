@@ -430,10 +430,10 @@ def test_an_answer_without_text_is_not_a_ready_server(capsys: pytest.CaptureFixt
 
 def test_a_path_with_a_space_is_quoted_as_the_platforms_shell_needs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The printed commands are pasted back: a word the shell would split has to arrive quoted."""
-    monkeypatch.setattr(install.os, "name", "posix")
+    monkeypatch.setattr(os, "name", "posix")  # the os of install is this very module
     assert install.shell_word("/opt/my app/install.py") == "'/opt/my app/install.py'"
     assert install.shell_word("/opt/plain/install.py") == "/opt/plain/install.py"
-    monkeypatch.setattr(install.os, "name", "nt")
+    monkeypatch.setattr(os, "name", "nt")
     assert install.shell_word("C:\\Program Files\\install.py") == '"C:\\Program Files\\install.py"'
     assert install.shell_word("C:\\plain\\install.py") == "C:\\plain\\install.py"
 
