@@ -278,7 +278,9 @@ def datagrip_folders(env: Mapping[str, str], home: Path, project: Path | None = 
     one before, so an older folder holds only what was there then.
     """
     folders = [] if project is None else [project if (project / "dataSources.xml").is_file() else project / ".idea"]
-    folders.extend(path.parent for path in sorted((home / "DataGripProjects").glob("*/.idea/dataSources.xml")))
+    projects = home / "DataGripProjects"
+    with_sources = (child for child in _children(projects) if (child / ".idea" / "dataSources.xml").is_file())
+    folders.extend(child / ".idea" for child in sorted(with_sources))
     versions = [version for version in _ide_versions(env, home) if (version[3] / "dataSources.xml").is_file()]
     newest = {ide: options for ide, _, _, options in versions}  # each IDE's newest version comes last
     folders.extend(newest.values())
@@ -288,11 +290,23 @@ def datagrip_folders(env: Mapping[str, str], home: Path, project: Path | None = 
     return list(unique.values())
 
 
+def _children(folder: Path) -> list[Path]:
+    """The folder's children, none when the folder cannot be walked: a locked folder is as good as absent.
+
+    A corporate profile or a folder a sync tool holds can deny the listing; the import reads what it
+    can and says nothing about the rest, rather than ending in a traceback.
+    """
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def _ide_versions(env: Mapping[str, str], home: Path) -> list[tuple[str, int, int, Path]]:
     """The options folder of each version of each JetBrains IDE on this machine, by IDE, the oldest version first."""
     jetbrains = app_data(env, home) / "JetBrains"
     versions = []
-    for child in jetbrains.iterdir() if jetbrains.is_dir() else []:
+    for child in _children(jetbrains):
         match = _IDE_FOLDER.fullmatch(child.name)
         if match:
             versions.append((match.group(1), int(match.group(2)), int(match.group(3)), child / "options"))
