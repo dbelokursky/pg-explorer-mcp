@@ -179,5 +179,9 @@ def test_a_folder_that_cannot_be_walked_counts_as_absent(home: Path, monkeypatch
     monkeypatch.setattr(shutil, "which", lambda name: None)  # noqa: ARG005
     (home / ".cursor" / "extensions" / "mtxr.sqltools-0.28.4").mkdir(parents=True)
     (home / ".vscode" / "extensions" / "ms-ossdata.vscode-pgsql-1.4.0").mkdir(parents=True)
-    (home / ".vscode" / "extensions").chmod(0o000)
-    assert exports.installed({}, home) == [("sqltools", "cursor")]
+    extensions = home / ".vscode" / "extensions"
+    extensions.chmod(0o000)
+    try:
+        assert exports.installed({}, home) == [("sqltools", "cursor")]
+    finally:
+        extensions.chmod(0o755)  # or pytest's garbage collection of the tree fails, and the next run collects nothing

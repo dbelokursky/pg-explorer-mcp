@@ -280,10 +280,17 @@ class TestDataGrip:
         orders = [data_source("orders", "jdbc:postgresql://db/orders", uuid="u1", user="billing")]
         datagrip_files(jetbrains / "DataGrip2026.2" / "options", orders, application=True)
         datagrip_files(tmp_path / "DataGripProjects" / "work" / ".idea", orders)
+        projects = tmp_path / "DataGripProjects"
         jetbrains.chmod(0o000)
-        (tmp_path / "DataGripProjects").chmod(0o000)
-        assert imports.datagrip_folders(env, tmp_path) == []
-        assert imports.jetbrains_ssh_configs(env, tmp_path) == {}
+        projects.chmod(0o000)
+        try:
+            assert imports.datagrip_folders(env, tmp_path) == []
+            assert imports.jetbrains_ssh_configs(env, tmp_path) == {}
+        finally:
+            # Given back, or pytest's own garbage collector cannot remove the tree: the next run
+            # starts by failing to, and collects nothing.
+            jetbrains.chmod(0o755)
+            projects.chmod(0o755)
 
     def test_a_folder_without_data_sources_or_a_broken_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ImportRefusedError, match=r"cannot read .*dataSources\.xml"):
