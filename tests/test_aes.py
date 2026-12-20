@@ -52,7 +52,7 @@ def test_broken_padding_is_an_error(last_byte: int) -> None:
     key, iv = os.urandom(16), os.urandom(16)
     # 0 and 17 are no padding lengths; 2 would need the byte before it to be 2 as well.
     block = bytes(14) + bytes([1, last_byte])
-    cipher = aes.encrypt_block(key, bytes(a ^ b for a, b in zip(block, iv)))
+    cipher = aes.encrypt_block(key, bytes(a ^ b for a, b in zip(block, iv, strict=True)))
     with pytest.raises(ValueError, match="padding is wrong"):
         aes.decrypt_cbc(key, iv, cipher)
 

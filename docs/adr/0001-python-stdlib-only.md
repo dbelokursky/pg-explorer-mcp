@@ -1,6 +1,6 @@
 # ADR 0001. Python with no external dependencies
 
-Status: accepted, 2026-10-22.
+Status: accepted, 2026-10-22. Пол Python из решения переехал на 3.11 (ADR 0015); остальное в силе.
 
 ## Context
 

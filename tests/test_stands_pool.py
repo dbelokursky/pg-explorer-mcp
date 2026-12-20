@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextvars
 import io
 import json
-import socket
 import stat
 import sys
 import threading
@@ -632,7 +631,7 @@ class TestOfflineTools:
         def silence(**kwargs: object) -> None:
             logins.append(str(kwargs["user"]))
             error = pg8000.exceptions.InterfaceError("network error")
-            error.__cause__ = socket.timeout("timed out")
+            error.__cause__ = TimeoutError("timed out")
             raise error
 
         monkeypatch.setattr("pg8000.native.Connection", silence)

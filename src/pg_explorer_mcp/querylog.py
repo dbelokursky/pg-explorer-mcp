@@ -145,7 +145,7 @@ class QueryLog:
         db = self._db
         settings = db.settings if db else None
         entry: dict[str, Any] = {
-            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")[:-6] + "Z",
+            "time": datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")[:-6] + "Z",
             "os_user": self._os_user,
             "pid": os.getpid(),
             "python": platform.python_version(),  # which Python the group runs: what a newer minimum would cost

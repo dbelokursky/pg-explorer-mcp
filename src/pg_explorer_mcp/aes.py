@@ -71,7 +71,7 @@ def _expand(key: bytes) -> list[list[int]]:
 
 
 def _add_round_key(state: list[int], round_key: list[int]) -> list[int]:
-    return [s ^ k for s, k in zip(state, round_key)]
+    return [s ^ k for s, k in zip(state, round_key, strict=True)]
 
 
 def _shift_rows(state: list[int], *, inverse: bool) -> list[int]:
@@ -128,7 +128,7 @@ def encrypt_cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
     padded = data + bytes([padding]) * padding
     previous, out = iv, bytearray()
     for start in range(0, len(padded), BLOCK):
-        block = bytes(a ^ b for a, b in zip(padded[start : start + BLOCK], previous))
+        block = bytes(a ^ b for a, b in zip(padded[start : start + BLOCK], previous, strict=True))
         previous = encrypt_block(key, block)
         out += previous
     return bytes(out)
@@ -142,7 +142,7 @@ def decrypt_cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
     previous, out = iv, bytearray()
     for start in range(0, len(data), BLOCK):
         block = data[start : start + BLOCK]
-        out += bytes(a ^ b for a, b in zip(decrypt_block(key, block), previous))
+        out += bytes(a ^ b for a, b in zip(decrypt_block(key, block), previous, strict=True))
         previous = block
     padding = out[-1]
     if not 1 <= padding <= BLOCK or out[-padding:] != bytes([padding]) * padding:

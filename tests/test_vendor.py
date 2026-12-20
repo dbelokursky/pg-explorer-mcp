@@ -37,7 +37,7 @@ def test_edited_and_missing_files_are_reported(vendor: Path) -> None:
     [
         ("six==1.17.0", "", ["requirements.txt lacks six==1.17.0"]),
         ("six==1.17.0", "six==1.17.0\nidna==3.10", ["requirements.txt pins idna==3.10, which is not vendored"]),
-        ("scramp==1.4.6", "scramp==1.4.7", ["requirements.txt pins scramp==1.4.7, the vendored one is 1.4.6"]),
+        ("scramp==1.5.0", "scramp==1.4.6", ["requirements.txt pins scramp==1.4.6, the vendored one is 1.5.0"]),
         ("six==1.17.0", "six==1.17.0\nsix==1.16.0", ["requirements.txt pins six twice"]),
         (
             "six==1.17.0",

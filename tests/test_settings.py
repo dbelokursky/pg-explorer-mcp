@@ -167,8 +167,8 @@ def test_no_route_to_the_host_points_at_the_vpn() -> None:
         (failure("x", socket.gaierror()), True),
         (failure("x", TimeoutError()), True),
         (failure("x", OSError(errno.ENETUNREACH, "Network is unreachable")), True),
-        (socket.timeout("timed out"), True),
-        (failure("network error", socket.timeout("timed out")), True),  # what the driver gives from its second read on
+        (TimeoutError("timed out"), True),
+        (failure("network error", TimeoutError("timed out")), True),  # what the driver gives from its second read on
         (failure("network error", TimeoutError()), True),
         (failure("x", ssl.SSLError("wrong version number")), False),
         (failure({"C": "28P01", "M": "password authentication failed"}), False),
@@ -326,7 +326,7 @@ class TestSessionSetup:
     ) -> None:
         """The first read of an answer is outside pg8000's own try: the raw socket.timeout escaped as an internal
         error, and the session was never closed."""
-        conn = FailingSetup(socket.timeout("timed out"))
+        conn = FailingSetup(TimeoutError("timed out"))
         monkeypatch.setattr("pg8000.native.Connection", lambda **_kwargs: conn)
         with pytest.raises(DatabaseUnavailableError, match="could not set up a read-only session: timed out") as caught:
             Database(self.ENV).query("SELECT 1")
@@ -336,7 +336,7 @@ class TestSessionSetup:
     @pytest.mark.parametrize(
         ("failure", "down"),
         [
-            (socket.timeout("timed out"), True),
+            (TimeoutError("timed out"), True),
             (pg8000.exceptions.InterfaceError("network error"), False),
             (pg8000.exceptions.DatabaseError({"C": "54000", "M": "too many connections"}), False),
         ],
@@ -748,7 +748,7 @@ class TestConnectFailure:
         ("exc", "fragment"),
         [
             (socket.gaierror(8, "nodename nor servname"), "cannot be resolved"),
-            (socket.timeout("timed out"), "timed out"),
+            (TimeoutError("timed out"), "timed out"),
             (RuntimeError({"C": "3D000", "M": "database missing"}), "does not exist"),
             (RuntimeError({"C": "28000", "M": "no pg_hba.conf entry"}), "refused"),
             (ssl.SSLError("SSL handshake failed"), "TLS"),
@@ -762,9 +762,7 @@ class TestConnectFailure:
     def test_a_timeout_the_driver_wrapped_as_a_network_error_is_a_silent_host(self) -> None:
         """The same timeout came as a raw socket.timeout (down) and as InterfaceError("network error") (not down),
         so the next login on the silent host was tried, and the stand cost a timeout per login (ADR 0006)."""
-        found = db.connect_failure(
-            failure("network error", socket.timeout("timed out")), self.settings(), self.ENDPOINT
-        )
+        found = db.connect_failure(failure("network error", TimeoutError("timed out")), self.settings(), self.ENDPOINT)
         assert found is not None
         assert found.host_down is True
         assert "timed out" in str(found)
