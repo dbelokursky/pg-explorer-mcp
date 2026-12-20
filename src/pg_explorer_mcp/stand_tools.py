@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, Optional, TypeVar
+from typing import Any, TypeVar
 
 from . import health
 from .budget import DEFAULT_BUDGET, Keep
@@ -114,7 +114,7 @@ STAND_PROFILES: dict[str, tuple[str, ...]] = {profile: _stand_names(names) for p
 Arguments = Mapping[str, Any]
 Down = dict[str, str]  # host:port -> why it did not answer, remembered for the rest of one call
 # A catalog query on one database: the schemas to keep to, or None when one login reads the database as a whole.
-Catalog = Callable[[Database, Optional[list[str]]], list[str]]
+Catalog = Callable[[Database, list[str] | None], list[str]]
 
 
 def build_stand_tools(

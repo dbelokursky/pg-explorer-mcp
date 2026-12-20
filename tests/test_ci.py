@@ -76,7 +76,7 @@ def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
     package = job("package")
     for part in ("uv lock --check", "uv build", "dist/*.whl", "package_smoke.py"):
         assert part in package, part
-    assert 'python: ["3.9", "3.14"]' in package  # the oldest and the newest Python the package is for
+    assert 'python: ["3.11", "3.14"]' in package  # the oldest and the newest Python the package is for
 
 
 def test_the_header_tells_whose_pushes_start_no_run() -> None:
@@ -98,12 +98,12 @@ def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -
 
 def test_the_unit_job_leaves_the_integration_to_the_integration_job() -> None:
     """The unit legs ran the whole suite, each with a PostgreSQL container of its own, repeating the
-    integration job's. Python 3.9 — the minimum, and the one no unit leg exercises any more — meets
+    integration job's. Python 3.11 — the minimum, and the one no unit leg exercises any more — meets
     the base through its own leg of the integration matrix, on the 16 the coverage run takes."""
     unit = job("unit")
     assert 'pytest -m "not integration"' in unit
     integration = job("integration")
-    assert '- postgres: "16"\n            python: "3.9"' in integration
+    assert '- postgres: "16"\n            python: "3.11"' in integration
     assert "python-version: ${{ matrix.python }}" in integration
 
 

@@ -1,6 +1,6 @@
 # ADR 0013. Python 3.9: how long
 
-Status: accepted, 2026-12-06.
+Status: superseded by ADR 0015, 2026-12-20: триггер не наступил, решение принял владелец.
 
 ## Context
 

@@ -303,7 +303,7 @@ def _around(left: str, right: str) -> tuple[str, str]:
     Read from the start, two long definitions that differ only near their end look alike in the answer.
     """
     first = min(len(left), len(right))
-    for place, (one, other) in enumerate(zip(left, right)):
+    for place, (one, other) in enumerate(zip(left, right, strict=False)):  # the min() above is the length
         if one != other:
             first = place
             break

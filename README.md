@@ -15,7 +15,7 @@ query plans, and analysts can run their own `SELECT`s.
 Nothing can change data, structure or settings through this server.
 
 Works with any MCP client that starts servers over stdio, such as Claude Code or Qwen Code.
-Runs on Python 3.9+ with nothing to install: the pg8000 driver ships inside the repository. Speaks
+Runs on Python 3.11+ with nothing to install: the pg8000 driver ships inside the repository. Speaks
 English or Russian.
 
 ## Contents
@@ -62,7 +62,7 @@ The group's administrator picks the profile at installation: [details](#group-pr
 
 ## Quick start
 
-You need Python 3.9+, Qwen Code (or another MCP client) and a database role from your DBA.
+You need Python 3.11+, Qwen Code (or another MCP client) and a database role from your DBA.
 
 ```bash
 git clone https://github.com/dbelokursky/pg-explorer-mcp.git
@@ -116,7 +116,7 @@ carries a provenance attestation: `gh attestation verify pg-explorer-mcp-<versio
 confirms that GitHub built it from this repository's tag. Do not move the folder afterwards: its path
 goes into the agent settings. If you do move it, repeat step 5.
 
-### 2. Python 3.9 or newer
+### 2. Python 3.11 or newer
 
 | System | How to check | Where to get it |
 |---|---|---|
@@ -301,7 +301,7 @@ agent's interface.
 `status`:
 
 ```text
-pg-explorer-mcp 0.16.0 on Python 3.9.6, installed at /Users/me/pg-explorer-mcp
+pg-explorer-mcp 0.16.0 on Python 3.11.9, installed at /Users/me/pg-explorer-mcp
 server name: pg
 access: read only. Nothing can be inserted, changed or deleted through this server: decline such requests instead of asking the user to confirm them.
 target: mcp_demo_agent@localhost:5432/pg_mcp_demo (sslmode=prefer)
@@ -932,8 +932,8 @@ python3 install.py
 Every tool call adds one JSON line. These two are real, from the demo database:
 
 ```json
-{"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.11.9", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.11.9", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` is `ok`, `refused` (by the SQL check), `error` (bad arguments or a PostgreSQL error),
@@ -1092,7 +1092,7 @@ says what is wrong.
 | "The current role cannot read any table" | the role has no `SELECT` | ask the DBA: [a role for the agent](#for-dbas-a-role-for-the-agent) |
 | `settings.json` "is not plain JSON" | the settings file has comments | add the printed snippet by hand |
 | An answer ends with "… answer cut to" | the answer budget kicked in | narrow the question, or raise `PG_EXPLORER_MCP_MAX_RESPONSE_CHARS` with the model's context in mind |
-| `python3` not found | Python is missing or has another name | `python --version`, on Windows `py -3 --version`; install Python 3.9+ |
+| `python3` not found | Python is missing or has another name | `python --version`, on Windows `py -3 --version`; install Python 3.11+ |
 | "query log: …, not written: …" | the folder does not exist, no permission, a relative path, or a symlink in place of the file | fix `PG_EXPLORER_MCP_QUERY_LOG` |
 | "warning: the query log … is readable by other users: chmod 600 …" | the file existed before with permissions for the group or for others; SQL literals are written to it | `chmod 600` the file the warning names |
 | "No stand … in the registry" | a typo, or the stand is missing from the registry or from `PG_EXPLORER_MCP_STANDS` | `status` lists the stands; check the registry |

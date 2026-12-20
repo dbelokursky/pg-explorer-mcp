@@ -66,7 +66,8 @@ class Connection:
         """Each host with its port, in order; the port of every host when there is one port."""
         hosts = [host.strip() for host in self.host.split(",")]
         ports = [port.strip() for port in self.port.split(",")]
-        return list(zip(hosts, ports * len(hosts) if len(ports) == 1 else ports))
+        pairs = ports * len(hosts) if len(ports) == 1 else ports
+        return list(zip(hosts, pairs, strict=False))  # a malformed source truncates, as it always did
 
     @property
     def address(self) -> str:

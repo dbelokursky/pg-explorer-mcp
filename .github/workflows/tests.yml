@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.14"]
+        python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -105,7 +105,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ github.event_name != 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
-        python: ["3.9", "3.14"]
+        python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -118,7 +118,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -m "not integration"
         # The integration job runs those, against a PostgreSQL each; a unit leg used to start a
-        # container of its own and repeat it. Python 3.9 meets the base through the 3.9 leg there.
+        # container of its own and repeat it. Python 3.11 meets the base through the 3.11 leg there.
 
   client:
     # A real MCP client, Qwen Code (the open-source base of GigaCode CLI), without a model:
@@ -207,10 +207,10 @@ jobs:
         postgres: ${{ github.event_name != 'pull_request' && fromJSON('["13", "14", "15", "16", "17", "18"]') || fromJSON('["13", "16", "18"]') }}
         python: ["3.14"]
         include:
-          # The oldest Python against the base the coverage run takes: the unit legs used to give 3.9
-          # the whole suite, containers included, and no longer do.
+          # The oldest Python against the base the coverage run takes: the unit legs used to give the
+          # oldest the whole suite, containers included, and no longer do.
           - postgres: "16"
-            python: "3.9"
+            python: "3.11"
     env:
       # The PostgreSQL of these legs is the container conftest.py starts, image from this variable:
       # it carries the pg_stat_statements preload top_queries reads the view through, which a

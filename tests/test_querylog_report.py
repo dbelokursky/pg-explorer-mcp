@@ -18,7 +18,7 @@ import querylog_report
 from pg_explorer_mcp.querylog import ERROR, FAILED, OK, REFUSED, SKIPPED, UNAVAILABLE
 from tests.helpers import ROOT
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def test_the_report_counts_every_outcome_the_log_writes() -> None:

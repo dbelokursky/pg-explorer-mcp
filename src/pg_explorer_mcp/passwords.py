@@ -115,7 +115,7 @@ def login_of(line: str) -> Login | None:
 
 def _beats(other: Login | None, login: Login) -> bool:
     """Whether the line of this login is one libpq would take for that login: a literal or * a field."""
-    return other is not None and all(field in ("*", value) for field, value in zip(other, login))
+    return other is not None and all(field in ("*", value) for field, value in zip(other, login, strict=True))
 
 
 def matches(lines: Sequence[str], host: str, port: int, database: str, user: str) -> str | None:

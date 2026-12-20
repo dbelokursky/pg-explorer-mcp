@@ -9,7 +9,7 @@ speaks to the same daemon.
 Every container carries the label LABEL with this run's token. A run that crashed cannot stop its own,
 so the next one removes what it finds by the label once it is an hour old — by the label only, nothing
 else is touched. A younger one belongs to a run that is going on right now on the same machine (the tests
-run on 3.9 and 3.14 side by side): it is left alone, and said of once.
+run on 3.11 and 3.14 side by side): it is left alone, and said of once.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from secrets import token_hex
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -105,7 +105,7 @@ def remove_leftovers() -> None:
     daemon tells whether it is there at all. The younger ones are another run's, going on right now on
     the same machine: they are left alone, and one line says how many and how to remove them by hand.
     """
-    found = leftovers(datetime.now(timezone.utc))
+    found = leftovers(datetime.now(UTC))
     if found.old:
         _docker(["rm", "-f", "-v", *found.old], check=False)
     if found.young:
