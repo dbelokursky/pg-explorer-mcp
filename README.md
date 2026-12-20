@@ -79,6 +79,28 @@ terminal ([how](#4-the-password-goes-into-the-password-store)). Restart Qwen Cod
 There is a shorter way too: link the extension (`qwen extensions link`), restart Qwen Code and run
 `/pg:setup` in it. The agent finds Python, runs `install.py` and works through the hints itself.
 
+No git? `pip install pg-explorer-mcp` (or `uvx pg-explorer-mcp` for one run without installing)
+puts the `pg-explorer-mcp` command on the PATH — the same server, the password store and the read-only
+checks, without `install.py` and its agent settings: point your client at the command with the `PG*`
+environment of your own ([ADR 0016](docs/adr/0016-pypi.md)):
+
+```json
+{
+  "mcpServers": {
+    "pg": {
+      "command": "pg-explorer-mcp",
+      "timeout": 30000,
+      "env": {
+        "PGHOST": "db.example.com",
+        "PGDATABASE": "app",
+        "PGUSER": "mcp_agent",
+        "PG_EXPLORER_MCP_PASSWORD_STORE": "keyring"
+      }
+    }
+  }
+}
+```
+
 Already have the stand connections in DBeaver, DataGrip or `pg_service.conf`? `python3 install.py import dbeaver`
 (or `import datagrip`) shows what it would bring in, and `/pg:import` does the same through the agent:
 [many stands](#many-stands).
@@ -1147,8 +1169,9 @@ before 0.8.0 is removed by deleting `~/.qwen/extensions/pg-mcp`.
 repository; it only needs a network path to the database.
 
 **Is the `pg-mcp` package on PyPI this server?** No, that is another project; this server was called
-pg-mcp too until 0.8.0. It is not on PyPI and installs only from GitHub, as a clone or a release archive
-([step 1](#1-the-code)): `pip install pg-mcp` and `uvx pg-mcp` install the other project.
+pg-mcp too until 0.8.0. This one is `pg-explorer-mcp` on PyPI ([ADR 0016](docs/adr/0016-pypi.md)) and
+installs from GitHub as well, as a clone or a release archive ([step 1](#1-the-code)); `pip install
+pg-mcp` and `uvx pg-mcp` install the other project.
 
 **Can the agent change anything in the database?** No. Even if text inside the data tricks the model,
 the role's privileges, the read-only transaction and the text check stop the query.

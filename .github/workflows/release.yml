@@ -1,8 +1,9 @@
 name: release
 
 # A tag v<version> publishes a GitHub Release with the source archive for users who have no git
-# (README, step 1). Every pull request, and a run by hand, only builds and checks the archive; a run
-# by hand on a tag with "build only" switched off publishes too, say after a failed run.
+# (README, step 1) and the wheel to PyPI for those who install with pip or uvx (ADR 0016). Every
+# pull request, and a run by hand, only builds and checks the archive; a run by hand on a tag with
+# "build only" switched off publishes both too, say after a failed run.
 on:
   push:
     tags: ["v*"]
@@ -116,3 +117,25 @@ jobs:
             gh release create "$TAG" --verify-tag --title "pg-explorer-mcp $VERSION" --notes-file release-notes.md \
               "pg-explorer-mcp-$VERSION.zip" SHA256SUMS
           fi
+
+  pypi:
+    name: the wheel to PyPI
+    needs: publish
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || !inputs.build_only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Trusted publishing: PyPI knows this repository and this workflow, so there is no token to
+      # keep or rotate (ADR 0016); the attestation of the wheel is PyPI's own from this identity.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # the publish takes its identity from the workflow, not .git
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: false  # one build of a small wheel: the cache would cost more than it saves
+      - name: the wheel and the source distribution
+        run: uv build
+      - name: publish, when PyPI knows this workflow
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
