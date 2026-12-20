@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 # pg-mcp on PyPI is another project, with a pg_mcp package and a pg-mcp command of its own.
 name = "pg-explorer-mcp"
-version = "0.16.0"
+version = "0.17.0"
 description = "Read-only PostgreSQL MCP server for GigaCode CLI and other agents, with no runtime dependencies"
 readme = "README.md"
 # 3.11, the oldest Python the vendored scramp 1.5.0 and the dev tools agree on; see docs/adr/0015-python-311-floor.md.

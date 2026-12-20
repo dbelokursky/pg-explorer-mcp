@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+## 0.17.0 — 2026-12-20
+
 - Колесо на PyPI (ADR 0016). Тег vX.Y.Z публикует не только GitHub Release, но и wheel со sdist:
   `pip install pg-explorer-mcp` / `uvx pg-explorer-mcp` — тот же сервер без git-клона, для клиентов,
   которым нужна команда. Trusted publishing, токена нет; классификатор `Private :: Do Not Upload`
