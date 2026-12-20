@@ -45,7 +45,7 @@ UNKNOWN_USER = "(unknown)"  # os_user is null when the server found no login nam
 # The server never logs a password, but the value of a key by one of these names is hidden anyway.
 SECRET_KEYS = ("password", "passwd", "pwd", "secret", "token")
 GZIP_MAGIC = b"\x1f\x8b"
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 # The columns of each breakdown: the same in the text table, the CSV and the JSON.
 COLUMNS: dict[str, tuple[str, ...]] = {
@@ -390,7 +390,9 @@ def table_text(columns: Sequence[str], rows: Sequence[dict[str, object]], indent
     widths = [max([len(header), *(len(cells[i]) for cells in grid)]) for i, header in enumerate(headers)]
 
     def line(cells: Sequence[str]) -> str:
-        padded = (cell.rjust(w) if right else cell.ljust(w) for cell, w, right in zip(cells, widths, numeric))
+        padded = (
+            cell.rjust(w) if right else cell.ljust(w) for cell, w, right in zip(cells, widths, numeric, strict=True)
+        )
         return (indent + "  ".join(padded)).rstrip()
 
     return [line(headers), *(line(cells) for cells in grid)]

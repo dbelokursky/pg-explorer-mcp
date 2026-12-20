@@ -5,23 +5,27 @@ build-backend = "uv_build"
 [project]
 # pg-mcp on PyPI is another project, with a pg_mcp package and a pg-mcp command of its own.
 name = "pg-explorer-mcp"
-version = "0.16.0"
+version = "0.17.0"
 description = "Read-only PostgreSQL MCP server for GigaCode CLI and other agents, with no runtime dependencies"
 readme = "README.md"
-# 3.9 stays because macOS Command Line Tools ship it; see docs/adr/0001-python-stdlib-only.md.
-requires-python = ">=3.9"
+# 3.11, the oldest Python the vendored scramp 1.5.0 and the dev tools agree on; see docs/adr/0015-python-311-floor.md.
+requires-python = ">=3.11"
 authors = [{ name = "Dmitry Belokursky" }]
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 classifiers = [
-    "Private :: Do Not Upload",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Database",
     "Typing :: Typed",
 ]
+
 # None at run time: pg8000 and its pure-Python dependencies are vendored in
 # src/pg_explorer_mcp/_vendor, so a plain checkout runs without pip or network access.
 dependencies = []
@@ -29,19 +33,23 @@ dependencies = []
 [project.scripts]
 pg-explorer-mcp = "pg_explorer_mcp.__main__:main"
 
+[project.urls]
+Homepage = "https://github.com/dbelokursky/pg-explorer-mcp"
+Repository = "https://github.com/dbelokursky/pg-explorer-mcp"
+Issues = "https://github.com/dbelokursky/pg-explorer-mcp/issues"
+
 [dependency-groups]
 dev = [
-    "hypothesis>=6.141.1",
-    # mypy 2 cannot check code for Python 3.9 any more; move on together with requires-python (3.9: ADR 0013).
-    "mypy>=1.19,<2",
-    "pytest>=8.4",
+    "hypothesis>=6.142",
+    "mypy>=2",
+    "pytest>=9",
     "pytest-cov>=7.0",
-    "pytest-randomly>=4.0.1",
+    "pytest-randomly>=4.1",
     "ruff>=0.17",
 ]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py311"
 line-length = 120
 extend-exclude = ["src/pg_explorer_mcp/_vendor"]
 
@@ -87,7 +95,7 @@ ignore = [
 docstring-code-format = true
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.11"
 strict = true
 warn_unreachable = true
 files = ["src", "tests", "run.py", "install.py", "scripts"]

@@ -76,7 +76,7 @@ def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
     package = job("package")
     for part in ("uv lock --check", "uv build", "dist/*.whl", "package_smoke.py"):
         assert part in package, part
-    assert 'python: ["3.9", "3.14"]' in package  # the oldest and the newest Python the package is for
+    assert 'python: ["3.11", "3.14"]' in package  # the oldest and the newest Python the package is for
 
 
 def test_the_header_tells_whose_pushes_start_no_run() -> None:
@@ -98,12 +98,12 @@ def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -
 
 def test_the_unit_job_leaves_the_integration_to_the_integration_job() -> None:
     """The unit legs ran the whole suite, each with a PostgreSQL container of its own, repeating the
-    integration job's. Python 3.9 — the minimum, and the one no unit leg exercises any more — meets
+    integration job's. Python 3.11 — the minimum, and the one no unit leg exercises any more — meets
     the base through its own leg of the integration matrix, on the 16 the coverage run takes."""
     unit = job("unit")
     assert 'pytest -m "not integration"' in unit
     integration = job("integration")
-    assert '- postgres: "16"\n            python: "3.9"' in integration
+    assert '- postgres: "16"\n            python: "3.11"' in integration
     assert "python-version: ${{ matrix.python }}" in integration
 
 
@@ -113,6 +113,16 @@ def test_a_new_run_cancels_the_one_it_supersedes(name: str) -> None:
     is its own group, as tests.yml's night run is."""
     assert "cancel-in-progress: true" in text(name)
     assert "github.event_name == 'schedule' && 'night'" in text(name)
+
+
+def test_a_tag_publishes_the_wheel_to_pypi_beside_the_archive() -> None:
+    """The GitHub Release served users without git; pip and uvx had nothing to install. The wheel
+    goes out with the same tag, by trusted publishing: no token to keep or rotate (ADR 0016)."""
+    release = text("release.yml")
+    job = release.split("\n  pypi:\n", 1)[1]
+    assert "github.ref_type == 'tag'" in job
+    assert "pypa/gh-action-pypi-publish@" in job
+    assert "id-token: write" in job
 
 
 def test_the_windows_leg_measures_the_coverage_of_its_own_code() -> None:

@@ -98,9 +98,12 @@ def test_main_answers_every_depth_around_the_json_limits(unreachable_env: dict[s
     lines.append(json.dumps(rpc(1, "tools/list")).encode())
     replies = main_answers(unreachable_env, lines)
     assert len(replies) == len(lines)
-    how = [how_answered(reply, echoed(nested_json(depth, kind))) for reply, (kind, depth) in zip(replies, nested)]
+    how = [
+        how_answered(reply, echoed(nested_json(depth, kind)))
+        for reply, (kind, depth) in zip(replies[: len(nested)], nested, strict=True)  # the rest answers the extra lines
+    ]
     for kind in ("list", "dict"):
-        of_kind = [answer for answer, (nested_kind, _) in zip(how, nested) if nested_kind == kind]
+        of_kind = [answer for answer, (nested_kind, _) in zip(how, nested, strict=True) if nested_kind == kind]
         assert of_kind == sorted(of_kind)  # echoed, then the one line, then the parse error
     assert ONE_LINE in how[len(depths) :]  # with dicts the window is on every Python
     assert replies[-2] == INVALID_FINITE_ID
@@ -152,10 +155,13 @@ def test_an_id_from_between_the_json_limits_does_not_kill_the_process(unreachabl
     assert proc.returncode == 0, proc.stderr
     assert b"Traceback" not in proc.stderr
     assert len(replies) == len(lines)
-    of_band = [how_answered(reply, echoed(nested_json(depth, "dict"))) for reply, depth in zip(replies, band)]
+    of_band = [
+        how_answered(reply, echoed(nested_json(depth, "dict")))
+        for reply, depth in zip(replies[: len(band)], band, strict=True)  # the rest answers the lines after the band
+    ]
     assert ONE_LINE in of_band  # the line that used to kill the process was among those sent
     assert replies[8] == echoed(nested_json(50))
-    for reply, depth in zip(replies[9:12], (limit, limit + 2, limit + 200)):
+    for reply, depth in zip(replies[9:12], (limit, limit + 2, limit + 200), strict=True):
         assert how_answered(reply, echoed(nested_json(depth, "dict"))) in (ONE_LINE, REFUSED)
     assert replies[12] == echoed(nested_json(50))
     listed = json.loads(replies[13])

@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any, Callable, NoReturn
+from collections.abc import Callable
+from typing import Any, NoReturn
 
 from . import __version__
 from .i18n import t

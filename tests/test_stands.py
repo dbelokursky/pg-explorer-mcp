@@ -190,7 +190,7 @@ class TestLoadRegistry:
         registry = loaded(STANDS_ON, [binary, folder, write(tmp_path / "stands.conf", sections())])
         assert len(registry.targets) == len(NAMES)
         assert [warning.startswith(f"cannot read the stands registry {path}: ") for path, warning in zip(
-            (binary, folder), registry.warnings
+            (binary, folder), registry.warnings, strict=True
         )] == [True, True]  # fmt: skip
         assert len(registry.warnings) == 2
 

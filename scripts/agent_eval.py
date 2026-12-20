@@ -377,7 +377,7 @@ def pick_model(models: Sequence[dict[str, Any]], wanted: str | None) -> str:
             return wanted
         have = f"; it has {', '.join(names)}" if names else ""
         raise CheckError(f"Ollama has no model {wanted!r}: pull it with `ollama pull {wanted}`{have}")
-    for model, name in zip(models, names):
+    for model, name in zip(models, names, strict=True):
         if name and "embed" not in name and "embedding" not in model.get("capabilities", ()):
             return name
     raise CheckError("Ollama has no chat model: pull one, e.g. `ollama pull qwen3:8b`")
@@ -630,7 +630,9 @@ def markdown_table(rows: Sequence[Sequence[str]]) -> str:
     """A Markdown table, columns padded so that it reads in a terminal too."""
     cells = [[cell.replace("|", "\\|").replace("\n", " ") for cell in row] for row in rows]
     widths = [max(len(row[column]) for row in cells) for column in range(len(cells[0]))]
-    lines = ["| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths)) + " |" for row in cells]
+    lines = [
+        "| " + " | ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)) + " |" for row in cells
+    ]
     lines.insert(1, "|" + "|".join("-" * (width + 2) for width in widths) + "|")
     return "\n".join(lines)
 

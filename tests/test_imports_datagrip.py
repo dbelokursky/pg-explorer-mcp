@@ -131,7 +131,7 @@ class TestDataGrip:
         item = exports.Connection("dev7", "orders", "billing", "dev7-db.example", 5432, "orders", "billing", None)
         idea = tmp_path / ".idea"
         idea.mkdir()
-        for name, text in zip(("dataSources.xml", "dataSources.local.xml"), exports.datagrip([item])):
+        for name, text in zip(("dataSources.xml", "dataSources.local.xml"), exports.datagrip([item]), strict=True):
             (idea / name).write_text(text, encoding="utf-8")
         assert read_datagrip(tmp_path) == []
         own = datagrip_files(

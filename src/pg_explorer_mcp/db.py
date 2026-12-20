@@ -382,7 +382,7 @@ class Database:
             "current_setting('is_superuser')"
         )[0]
         keys = ("database", "user", "server_version", "read_only", "statement_timeout", "is_superuser")
-        return {key: str(value) for key, value in zip(keys, row)}
+        return {key: str(value) for key, value in zip(keys, row, strict=True)}
 
     def close(self) -> None:
         """Close the session, if one is open; what cannot be closed is gone anyway."""
@@ -424,9 +424,9 @@ class Database:
                         self.close()
                         _unencodable(exc)
                     finally:
-                        if self._conn is conn:  # else the handler above closed it: there is nothing to roll back
+                        if self._conn is conn and self._conn is not None:  # else closed above: no rollback
                             try:
-                                conn.execute_simple("ROLLBACK")
+                                self._conn.execute_simple("ROLLBACK")
                             except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError):
                                 # What the statement did is already answered for, one way or the other; the
                                 # rollback failing is not another verdict on it. The session cannot run another
@@ -749,7 +749,7 @@ def split_hosts(hosts: str, ports: str) -> list[tuple[str, int]]:
         raise ValueError(t("db.not_a_number", name="PGPORT", value=ports)) from None
     if any(not 1 <= port <= 65535 for port in ports_of_hosts):  # later pg8000 fails on it, and the hint blames PGHOST
         raise ValueError(t("db.port_range", name="PGPORT", value=ports))
-    return list(zip(names, ports_of_hosts))
+    return list(zip(names, ports_of_hosts, strict=True))
 
 
 def join_hosts(pairs: Sequence[tuple[str, Any]]) -> tuple[str, str]:

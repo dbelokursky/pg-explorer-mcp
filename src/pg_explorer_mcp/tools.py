@@ -13,9 +13,9 @@ import json
 import logging
 import platform
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Union
+from typing import Any
 
 from . import __version__, diagram, health, i18n, passwords
 from .budget import DEFAULT_BUDGET, VALUE_LIMIT, Keep, fit_to_budget, shorten
@@ -88,14 +88,21 @@ class NothingLine(str):
     """
 
 
+def _status_text(*, stands_note: bool = False) -> str:
+    """The description of status, with the stands note when the entry offers stands."""
+    return t("tool.status.description") + (" " + t("stands.status_note") if stands_note else "")
+
+
+def _explain_text(*, analyze: bool = False) -> str:
+    """The description of explain_query: ANALYZE is the analyst profile's alone."""
+    return t("tool.explain_query.description_analyze" if analyze else "tool.explain_query.description")
+
+
 # What each tool is called and says of itself, the same whichever entry offers it: the single database's
 # or the stands' (ADR 0006: a tool keeps its name and its meaning). The numbers in a description are the
 # limits the tools answer by.
 TOOL_TEXTS: dict[str, tuple[str, Callable[..., str]]] = {
-    "status": (
-        "tool.status.title",
-        lambda stands_note=False: t("tool.status.description") + (" " + t("stands.status_note") if stands_note else ""),
-    ),
+    "status": ("tool.status.title", _status_text),
     "list_schemas": ("tool.list_schemas.title", lambda: t("tool.list_schemas.description")),
     "list_tables": ("tool.list_tables.title", lambda: t("tool.list_tables.description", limit=LIST_TABLES_LIMIT)),
     "search_schema": ("tool.search_schema.title", lambda: t("tool.search_schema.description", limit=SEARCH_LIMIT)),
@@ -107,12 +114,7 @@ TOOL_TEXTS: dict[str, tuple[str, Callable[..., str]]] = {
         "tool.sample_rows.title",
         lambda: t("tool.sample_rows.description", default=SAMPLE_ROWS_DEFAULT, limit=SAMPLE_ROWS_LIMIT),
     ),
-    "explain_query": (
-        "tool.explain_query.title",
-        lambda analyze=False: t(
-            "tool.explain_query.description_analyze" if analyze else "tool.explain_query.description"
-        ),
-    ),
+    "explain_query": ("tool.explain_query.title", _explain_text),
     "run_select": ("tool.run_select.title", lambda: t("tool.run_select.description", limit=RUN_SELECT_LIMIT)),
     "run_saved_query": (
         "tool.run_saved_query.title",
@@ -541,7 +543,7 @@ WHERE ix.indrelid = CAST(:oid AS oid)
 ORDER BY i.relname COLLATE "C"
 """
 
-Answer = Union[str, list[str]]
+Answer = str | list[str]
 
 
 class ToolError(Exception):

@@ -16,7 +16,7 @@ MCP-сервер, который даёт агенту доступ **тольк
 Изменить данные, структуру или настройки базы через этот сервер нельзя.
 
 Подходит любому клиенту MCP, который запускает серверы через
-stdio, например Claude Code или Qwen Code. Работает на Python 3.9+ без установки пакетов: драйвер pg8000 лежит в репозитории. Отвечает
+stdio, например Claude Code или Qwen Code. Работает на Python 3.11+ без установки пакетов: драйвер pg8000 лежит в репозитории. Отвечает
 по-английски или по-русски.
 
 ## Содержание
@@ -63,7 +63,7 @@ stdio, например Claude Code или Qwen Code. Работает на Pyth
 
 ## Быстрый старт
 
-Нужны Python 3.9+, Qwen Code (или другой клиент MCP) и роль в базе, которую выдал DBA.
+Нужны Python 3.11+, Qwen Code (или другой клиент MCP) и роль в базе, которую выдал DBA.
 
 ```bash
 git clone https://github.com/dbelokursky/pg-explorer-mcp.git
@@ -79,6 +79,28 @@ qwen extensions link "$(pwd)"                                    # контек�
 
 Можно и короче: подключите расширение (`qwen extensions link`), перезапустите Qwen Code и
 выполните в нём `/pg:setup`. Агент сам найдёт Python, запустит `install.py` и разберёт подсказки.
+
+Без git? `pip install pg-explorer-mcp` (или `uvx pg-explorer-mcp` на один запуск без установки)
+ставит команду `pg-explorer-mcp` в PATH — тот же сервер, хранилище паролей и проверки только для
+чтения, но без `install.py` и настроек агента: укажите клиенту команду и свои переменные `PG*`
+([ADR 0016](docs/adr/0016-pypi.md)):
+
+```json
+{
+  "mcpServers": {
+    "pg": {
+      "command": "pg-explorer-mcp",
+      "timeout": 30000,
+      "env": {
+        "PGHOST": "db.example.com",
+        "PGDATABASE": "app",
+        "PGUSER": "mcp_agent",
+        "PG_EXPLORER_MCP_PASSWORD_STORE": "keyring"
+      }
+    }
+  }
+}
+```
 
 Подключения к стендам уже есть в DBeaver, DataGrip или в `pg_service.conf`? `python3 install.py import dbeaver`
 (или `import datagrip`) покажет, что перенесёт, а `/pg:import` сделает то же через агента:
@@ -117,7 +139,7 @@ git clone https://github.com/dbelokursky/pg-explorer-mcp.git
 dbelokursky/pg-explorer-mcp` подтверждает, что его собрал GitHub из тега этого репозитория. Папку потом не
 переносите: путь к ней записывается в настройки агента. Если всё же перенесли — повторите шаг 5.
 
-### 2. Python 3.9 или новее
+### 2. Python 3.11 или новее
 
 | Система | Как проверить | Где взять |
 |---|---|---|
@@ -304,7 +326,7 @@ qwen extensions link /путь/к/pg-explorer-mcp
 `status`:
 
 ```text
-pg-explorer-mcp 0.16.0 на Python 3.9.6, установлен в /Users/me/pg-explorer-mcp
+pg-explorer-mcp 0.17.0 на Python 3.11.9, установлен в /Users/me/pg-explorer-mcp
 имя сервера: pg
 доступ: только чтение. Добавить, изменить или удалить данные через этот сервер нельзя: от таких просьб отказывайтесь, а не просите пользователя их подтвердить.
 адрес: mcp_demo_agent@localhost:5432/pg_mcp_demo (sslmode=prefer)
@@ -926,8 +948,8 @@ python3 install.py
 Каждый вызов инструмента добавляет строку JSON. Эти две — настоящие, с демонстрационной базы:
 
 ```json
-{"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
-{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.9.6", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
+{"time": "2026-10-22T13:54:20.570Z", "os_user": "anna", "pid": 95715, "python": "3.11.9", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "SELECT status, count(*) FROM shop.orders GROUP BY status"}, "outcome": "ok", "rows": 4, "duration_ms": 12.6}
+{"time": "2026-10-22T13:54:20.571Z", "os_user": "anna", "pid": 95715, "python": "3.11.9", "role": "mcp_demo_agent", "database": "pg_mcp_demo", "tool": "run_select", "arguments": {"query": "DELETE FROM shop.orders WHERE status = 'cancelled'"}, "outcome": "refused", "message": "DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: SELECT, WITH ... SELECT, VALUES, TABLE, EXPLAIN and SHOW.", "duration_ms": 0.0}
 ```
 
 - `outcome` — `ok`, `refused` (отказ проверки SQL), `error` (неверные аргументы или ошибка PostgreSQL),
@@ -1088,7 +1110,7 @@ psql -d app -v role=mcp_agent -v password='…' -v schemas=sales,reports -v owne
 | «Текущая роль не может читать ни одну таблицу» | у роли нет `SELECT` | к DBA: [роль для агента](#для-dba-роль-для-агента) |
 | `settings.json` «не чистый JSON» | в файле настроек комментарии | добавьте напечатанный фрагмент вручную |
 | Ответ кончается строкой «… ответ обрезан» | сработал бюджет ответа | сузьте вопрос или увеличьте `PG_EXPLORER_MCP_MAX_RESPONSE_CHARS` с оглядкой на контекст модели |
-| `python3` не найден | Python не установлен или называется иначе | `python --version`, на Windows `py -3 --version`; поставьте Python 3.9+ |
+| `python3` не найден | Python не установлен или называется иначе | `python --version`, на Windows `py -3 --version`; поставьте Python 3.11+ |
 | «журнал запросов: …, запись не удалась: …» | нет папки, нет прав, путь относительный или на месте файла ссылка | исправьте `PG_EXPLORER_MCP_QUERY_LOG` |
 | «предупреждение: журнал запросов … могут читать и другие пользователи: chmod 600 …» | файл существовал до этого с правами для группы или для всех; в него пишутся литералы SQL | сделайте `chmod 600` файлу, который называет предупреждение |
 | «В реестре нет стенда …» | опечатка, или стенда нет в реестре или в `PG_EXPLORER_MCP_STANDS` | `status` перечислит стенды; проверьте реестр |
@@ -1143,8 +1165,9 @@ psql -d app -v role=mcp_agent -v password='…' -v schemas=sales,reports -v owne
 репозитории; нужен только сетевой доступ к базе.
 
 **Пакет `pg-mcp` на PyPI — это этот сервер?** Нет, это другой проект; до 0.8.0 этот сервер тоже назывался
-pg-mcp. На PyPI его нет, он ставится только с GitHub — клоном или архивом выпуска ([шаг 1](#1-код)):
-`pip install pg-mcp` и `uvx pg-mcp` поставят другой проект.
+pg-mcp. Этот сервер на PyPI — `pg-explorer-mcp` ([ADR 0016](docs/adr/0016-pypi.md)); с GitHub он
+тоже ставится, клоном или архивом выпуска ([шаг 1](#1-код)). `pip install pg-mcp` и `uvx pg-mcp`
+поставят другой проект.
 
 **Может ли агент что-то изменить в базе?** Нет. Даже если модель обманет текст из самих данных,
 запрос остановят права роли, транзакция только для чтения и проверка текста.

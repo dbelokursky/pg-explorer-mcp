@@ -1,32 +1,270 @@
 import hashlib
-import unicodedata
+from collections import OrderedDict, namedtuple
 from enum import IntEnum, unique
-from functools import wraps
+from functools import total_ordering, wraps
+from hmac import compare_digest
+from itertools import groupby
 from operator import attrgetter
-from os import urandom
-from stringprep import (
-    in_table_a1,
-    in_table_b1,
-    in_table_c12,
-    in_table_c21_c22,
-    in_table_c3,
-    in_table_c4,
-    in_table_c5,
-    in_table_c6,
-    in_table_c7,
-    in_table_c8,
-    in_table_c9,
-    in_table_d1,
-    in_table_d2,
-)
-from uuid import uuid4
+from secrets import token_bytes, token_hex
+from ssl import SSLObject, SSLSocket
+from types import MappingProxyType, NoneType
 
+from asn1crypto import pem
 from asn1crypto.x509 import Certificate
 
-from scramp.utils import b64dec, b64enc, h, hi, hmac, uenc, xor
+from scramp.utils import (
+    ScramException,
+    ServerError,
+    b64dec,
+    b64enc,
+    h,
+    hi,
+    hmac,
+    saslprep,
+    uenc,
+    xor,
+)
 
 # https://tools.ietf.org/html/rfc5802
 # https://www.rfc-editor.org/rfc/rfc7677.txt
+
+
+@total_ordering
+class IterationCount:
+    MAX_ITERATION_COUNT = 10_000_000  # DoS guard
+    MIN_ITERATION_COUNT = 4096  # Lowest recommended of any mechanism
+
+    def __init__(self, value):
+        if type(value) is not int:
+            raise ScramException("The value must be an int", ServerError.OTHER_ERROR)
+        if value > self.MAX_ITERATION_COUNT:
+            raise ScramException(
+                f"The value must not be > {self.MAX_ITERATION_COUNT}",
+                ServerError.OTHER_ERROR,
+            )
+        if value < self.MIN_ITERATION_COUNT:
+            raise ScramException(
+                f"The value must not be < {self.MIN_ITERATION_COUNT}",
+                ServerError.OTHER_ERROR,
+            )
+        self.value = value
+
+    def __eq__(self, other):
+        return isinstance(other, IterationCount) and self.value == other.value
+
+    def __lt__(self, other):
+        if not isinstance(other, IterationCount):
+            return NotImplemented
+        return self.value < other.value
+
+    def __int__(self):
+        return self.value
+
+    def __str__(self):
+        return str(self.value)
+
+    @classmethod
+    def from_str(cls, value_str):
+        for c in value_str:
+            if not (c.isascii() and c.isdigit()):
+                raise ScramException(
+                    "The iteration count can only contain ASCII digits",
+                    ServerError.OTHER_ERROR,
+                )
+        if len(value_str) == 0:
+            raise ScramException(
+                "The iteration count must not be empty", ServerError.OTHER_ERROR
+            )
+
+        if value_str[0] == "0":
+            raise ScramException(
+                "The iteration count must not begin with a zero",
+                ServerError.OTHER_ERROR,
+            )
+        try:
+            value = int(value_str)
+        except ValueError as e:
+            raise ScramException("Server iteration count is not valid") from e
+
+        return cls(value)
+
+
+class Salt:
+    MIN_LENGTH = 12
+
+    def __init__(self, salt):
+        if not type(salt) is bytes:
+            raise ScramException(
+                f"The 'salt' must be of type bytes, but found type {type(salt)}",
+                ServerError.OTHER_ERROR,
+            )
+        len_salt = len(salt)
+        if len_salt < self.MIN_LENGTH:
+            raise ScramException(
+                f"The 'salt' is {len_salt} bytes long, but it must be at least "
+                f"{self.MIN_LENGTH} bytes long",
+                ServerError.OTHER_ERROR,
+            )
+
+        self.salt = salt
+
+    def __str__(self):
+        return b64enc(self.salt)
+
+    def __bytes__(self):
+        return self.salt
+
+    def __eq__(self, other):
+        return isinstance(other, Salt) and self.salt == other.salt
+
+    @classmethod
+    def from_str(cls, s):
+        return cls(b64dec(s))
+
+    @classmethod
+    def create(cls):
+        return cls(token_bytes())
+
+
+class Nonce:
+    def __init__(self, nonce):
+        if not isinstance(nonce, str):
+            raise ScramException(
+                f"The 'nonce' must be of type str, but found type {type(nonce)}",
+                ServerError.OTHER_ERROR,
+            )
+        if not all(0x21 <= ord(c) <= 0x7E and c != "," for c in nonce):
+            raise ScramException(
+                "Nonce contains invalid characters", ServerError.OTHER_ERROR
+            )
+
+        if len(nonce) == 0:
+            raise ScramException(
+                "An empty string isn't allowed", ServerError.OTHER_ERROR
+            )
+
+        self.nonce = nonce
+
+    def __str__(self):
+        return self.nonce
+
+    def __eq__(self, other):
+        return isinstance(other, Nonce) and self.nonce == other.nonce
+
+    def __add__(self, other):
+        if not isinstance(other, Nonce):
+            return NotImplemented
+        return Nonce(self.nonce + other.nonce)
+
+    def __len__(self):
+        return len(self.nonce)
+
+    def startswith(self, other):
+        if not isinstance(other, Nonce):
+            raise TypeError(f"expected Nonce, got {type(other).__name__}")
+        return self.nonce.startswith(other.nonce)
+
+    @classmethod
+    def create(cls):
+        return cls(token_hex())
+
+
+class CbName:
+    SUPPORTED_TYPES = frozenset(
+        {"tls-server-end-point", "tls-unique", "tls-unique-for-telnet"}
+    )
+
+    UNSUPPORTED_TYPES = frozenset({"tls-exporter"})
+
+    def __init__(self, cb_name):
+        if not isinstance(cb_name, str):
+            raise ScramException(
+                f"The 'cb_name' must be of type str, but found type {type(cb_name)}",
+                ServerError.OTHER_ERROR,
+            )
+        for c in cb_name:
+            if not (c.isascii() and (c.isalpha() or c.isdigit() or c in ".-")):
+                raise ScramException(
+                    "The channel binding name must contain only ASCII characters that "
+                    "are alphabetic or a digit or '.' or '-'",
+                    ServerError.OTHER_ERROR,
+                )
+        if cb_name in self.UNSUPPORTED_TYPES:
+            raise ScramException(
+                f"The channel binding types {sorted(self.UNSUPPORTED_TYPES)} are not "
+                f"supported by Scramp. Please see the README for details",
+                ServerError.UNSUPPORTED_CHANNEL_BINDING_TYPE,
+            )
+        elif cb_name not in self.SUPPORTED_TYPES:
+            raise ScramException(
+                f"The channel binding type is not recognised by Scramp. The "
+                f"recognised types are "
+                f"{sorted(self.SUPPORTED_TYPES | self.UNSUPPORTED_TYPES)}",
+                ServerError.UNSUPPORTED_CHANNEL_BINDING_TYPE,
+            )
+        self.cb_name = cb_name
+
+    def __str__(self):
+        return self.cb_name
+
+    def __repr__(self):
+        return f"'{self}'"
+
+    def __eq__(self, other):
+        return isinstance(other, CbName) and self.cb_name == other.cb_name
+
+
+class CBindData:
+    def __init__(self, data):
+        if not isinstance(data, bytes):
+            raise ScramException(
+                f"The 'data' must be of type bytes, but found type {type(data)}",
+                ServerError.OTHER_ERROR,
+            )
+        if len(data) == 0:
+            raise ScramException(
+                "The 'data' can't be of zero length.",
+                ServerError.OTHER_ERROR,
+            )
+
+        self.data = data
+
+    def __bytes__(self):
+        return self.data
+
+    def __eq__(self, other):
+        return isinstance(other, CBindData) and self.data == other.data
+
+    @classmethod
+    def from_der(cls, der):
+        try:
+            cert = Certificate.load(der, strict=True)
+        except ValueError as e:
+            raise ScramException(
+                "Problem loading certificate from DER",
+                ServerError.OTHER_ERROR,
+            ) from e
+
+        try:
+            hash_algo = cert.hash_algo
+        except ValueError as e:
+            raise ScramException(
+                "Problem getting certificate algorithm",
+                ServerError.OTHER_ERROR,
+            ) from e
+
+        if hash_algo in ("md5", "sha1"):
+            hash_algo = "sha256"
+
+        try:
+            hash_obj = hashlib.new(hash_algo, der)
+        except ValueError:
+            raise ScramException(
+                f"Hash algorithm {hash_algo} not supported by hashlib",
+                ServerError.OTHER_ERROR,
+            )
+        cb_data = hash_obj.digest()
+        return cls(cb_data)
 
 
 @unique
@@ -58,145 +296,162 @@ def _check_stage(Stages, current_stage, next_stage):
         )
 
 
-class ScramException(Exception):
-    def __init__(self, message, server_error=None):
-        super().__init__(message)
-        self.server_error = server_error
+Mech = namedtuple("Mech", ["hf", "use_binding", "iteration_count", "strength"])
 
-    def __str__(self):
-        s_str = "" if self.server_error is None else f": {self.server_error}"
-        return super().__str__() + s_str
-
-
-MECHANISMS = (
-    "SCRAM-SHA-1",
-    "SCRAM-SHA-1-PLUS",
-    "SCRAM-SHA-256",
-    "SCRAM-SHA-256-PLUS",
-    "SCRAM-SHA-512",
-    "SCRAM-SHA-512-PLUS",
-    "SCRAM-SHA3-512",
-    "SCRAM-SHA3-512-PLUS",
+MECHS = MappingProxyType(
+    {
+        "SCRAM-SHA-1": Mech(hashlib.sha1, False, IterationCount(4096), 0),
+        "SCRAM-SHA-256": Mech(hashlib.sha256, False, IterationCount(4096), 1),
+        "SCRAM-SHA-512": Mech(hashlib.sha512, False, IterationCount(4096), 2),
+        "SCRAM-SHA3-512": Mech(hashlib.sha3_512, False, IterationCount(10000), 3),
+        "SCRAM-SHA-1-PLUS": Mech(hashlib.sha1, True, IterationCount(4096), 4),
+        "SCRAM-SHA-256-PLUS": Mech(hashlib.sha256, True, IterationCount(4096), 5),
+        "SCRAM-SHA-512-PLUS": Mech(hashlib.sha512, True, IterationCount(4096), 6),
+        "SCRAM-SHA3-512-PLUS": Mech(hashlib.sha3_512, True, IterationCount(10000), 7),
+    }
 )
 
 
-CHANNEL_TYPES = (
-    "tls-server-end-point",
-    "tls-unique",
-    "tls-unique-for-telnet",
-)
+class ChannelBinding:
+    def __init__(self, name, data):
+        if not isinstance(name, CbName):
+            raise ScramException("The channel binding name must be a CbName object.")
+        self.name = name
 
+        if not isinstance(data, CBindData):
+            raise ScramException("The channel binding data must be a CBindData object.")
+        self.data = data
 
-def _make_cb_data(name, ssl_socket):
-    if name == "tls-unique":
-        return ssl_socket.get_channel_binding(name)
-
-    elif name == "tls-server-end-point":
-        cert_bin = ssl_socket.getpeercert(binary_form=True)
-        cert = Certificate.load(cert_bin)
-
-        # Find the hash algorithm to use according to
-        # https://tools.ietf.org/html/rfc5929#section-4
-        hash_algo = cert.hash_algo
-        if hash_algo in ("md5", "sha1"):
-            hash_algo = "sha256"
-
-        try:
-            hash_obj = hashlib.new(hash_algo, cert_bin)
-        except ValueError as e:
-            raise ScramException(
-                f"Hash algorithm {hash_algo} not supported by hashlib. {e}"
-            )
-        return hash_obj.digest()
-
-    else:
-        raise ScramException(f"Channel binding name {name} not recognized.")
-
-
-def make_channel_binding(name, ssl_socket):
-    return name, _make_cb_data(name, ssl_socket)
+    def __eq__(self, other):
+        return (
+            isinstance(other, ChannelBinding)
+            and self.name == other.name
+            and self.data == other.data
+        )
 
 
 class ScramMechanism:
-    MECH_LOOKUP = {
-        "SCRAM-SHA-1": (hashlib.sha1, False, 4096, 0),
-        "SCRAM-SHA-1-PLUS": (hashlib.sha1, True, 4096, 1),
-        "SCRAM-SHA-256": (hashlib.sha256, False, 4096, 2),
-        "SCRAM-SHA-256-PLUS": (hashlib.sha256, True, 4096, 3),
-        "SCRAM-SHA-512": (hashlib.sha512, False, 4096, 4),
-        "SCRAM-SHA-512-PLUS": (hashlib.sha512, True, 4096, 5),
-        "SCRAM-SHA3-512": (hashlib.sha3_512, False, 10000, 6),
-        "SCRAM-SHA3-512-PLUS": (hashlib.sha3_512, True, 10000, 7),
-    }
-
     def __init__(self, mechanism="SCRAM-SHA-256"):
-        if mechanism not in MECHANISMS:
+        if not isinstance(mechanism, str):
+            raise ScramException("The mechanism name must be a str")
+
+        try:
+            mech = MECHS[mechanism]
+        except KeyError:
             raise ScramException(
-                f"The mechanism name '{mechanism}' is not supported. The "
-                f"supported mechanisms are {MECHANISMS}."
+                f"The mechanism name is not supported. The supported mechanisms are "
+                f"{sorted(MECHS.keys())}"
             )
         self.name = mechanism
-        (
-            self.hf,
-            self.use_binding,
-            self.iteration_count,
-            self.strength,
-        ) = self.MECH_LOOKUP[mechanism]
+        self.hf = mech.hf
+        self.use_binding = mech.use_binding
+        self.iteration_count = mech.iteration_count
+        self.strength = mech.strength
 
     def make_auth_info(self, password, iteration_count=None, salt=None):
-        if iteration_count is None:
-            iteration_count = self.iteration_count
-        salt, stored_key, server_key = _make_auth_info(
-            self.hf, password, iteration_count, salt=salt
-        )
-        return salt, stored_key, server_key, iteration_count
+        if salt is not None:
+            salt = Salt(salt)
 
-    def make_stored_server_keys(self, salted_password):
-        _, stored_key, server_key = _c_key_stored_key_s_key(self.hf, salted_password)
-        return stored_key, server_key
+        password = Password(password)
+
+        if iteration_count is None:
+            i = self.iteration_count
+        else:
+            i = IterationCount(iteration_count)
+            if i < self.iteration_count:
+                raise ScramException(
+                    f"The iteration count must not be < {self.iteration_count}",
+                    ServerError.OTHER_ERROR,
+                )
+
+        salt, stored_key, server_key = _make_auth_info(self.hf, password, i, salt=salt)
+        return bytes(salt), stored_key, server_key, int(i)
 
     def make_server(self, auth_fn, channel_binding=None, s_nonce=None):
-        return ScramServer(
-            self, auth_fn, channel_binding=channel_binding, s_nonce=s_nonce
-        )
+        if s_nonce is not None:
+            s_nonce = Nonce(s_nonce)
+
+        if channel_binding is None:
+            cb = None
+        else:
+            try:
+                cb_name_str, d_so_st = channel_binding
+            except ValueError:
+                raise ScramException(
+                    "Channel binding must be a tuple with two items",
+                    ServerError.OTHER_ERROR,
+                )
+
+            cb_name = CbName(cb_name_str)
+            cb_data = None
+            if isinstance(d_so_st, bytes):
+                cb_data = CBindData(d_so_st)
+            elif cb_name == CbName("tls-unique"):
+                if not isinstance(d_so_st, (SSLSocket, SSLObject)):
+                    raise ScramException(
+                        "If the channel type is 'tls-unique', the type of the second "
+                        "item of the channel_binding tuple must be bytes or "
+                        "ssl.SSLSocket",
+                        ServerError.OTHER_ERROR,
+                    )
+                ssl_socket = d_so_st
+                cb_data = CBindData(ssl_socket.get_channel_binding(str(cb_name)))
+
+            elif cb_name == CbName("tls-server-end-point"):
+                if not isinstance(d_so_st, str):
+                    raise ScramException(
+                        "If the channel type is 'tls-server-end-point', the type of "
+                        "the second item of the channel_binding tuple must be bytes "
+                        "or a str of the PEM certificate file",
+                        ServerError.OTHER_ERROR,
+                    )
+                try:
+                    pem_bin = d_so_st.encode("ascii")
+                except UnicodeError:
+                    raise ScramException(
+                        "The PEM encoded certificate str must only contain ASCII "
+                        "characters",
+                        ServerError.OTHER_ERROR,
+                    )
+                der = None
+                try:
+                    for type_name, _headers, cand_der in pem.unarmor(  # pyright: ignore[reportGeneralTypeIssues]
+                        pem_bin, multiple=True
+                    ):
+                        if type_name == "CERTIFICATE":
+                            der = cand_der
+                            break
+                except ValueError as e:
+                    raise ScramException(
+                        "The PEM encoded certificate str doesn't seem to be valid",
+                        ServerError.OTHER_ERROR,
+                    ) from e
+
+                if der is None:
+                    raise ScramException(
+                        "No CERTIFICATE block found in PEM data",
+                        ServerError.OTHER_ERROR,
+                    )
+
+                cb_data = CBindData.from_der(der)
+
+            else:
+                raise ScramException(
+                    "Channel binding name not recognized", ServerError.OTHER_ERROR
+                )
+
+            cb = ChannelBinding(cb_name, cb_data)
+
+        return ScramServer(self, AuthFn(auth_fn), cb=cb, s_nonce=s_nonce)
 
 
 def _make_auth_info(hf, password, i, salt=None):
     if salt is None:
-        salt = urandom(16)
+        salt = Salt.create()
 
-    salted_password = _make_salted_password(hf, password, salt, i)
+    salted_password = hi(hf, bytes(password), bytes(salt), i)
     _, stored_key, server_key = _c_key_stored_key_s_key(hf, salted_password)
     return salt, stored_key, server_key
-
-
-def _validate_channel_binding(channel_binding):
-    if channel_binding is None:
-        return
-
-    if not isinstance(channel_binding, tuple):
-        raise ScramException(
-            "The channel_binding parameter must either be None or a tuple."
-        )
-
-    if len(channel_binding) != 2:
-        raise ScramException(
-            "The channel_binding parameter must either be None or a tuple of two "
-            "elements (type, data)."
-        )
-
-    channel_type, channel_data = channel_binding
-    if channel_type not in CHANNEL_TYPES:
-        raise ScramException(
-            "The channel_binding parameter must either be None or a tuple with the "
-            "first element a str specifying one of the channel types {CHANNEL_TYPES}."
-        )
-
-    if not isinstance(channel_data, bytes):
-        raise ScramException(
-            "The channel_binding parameter must either be None or a tuple with the "
-            "second element a bytes object containing the bind data."
-        )
 
 
 class ScramClient:
@@ -205,27 +460,74 @@ class ScramClient:
     ):
         if not isinstance(mechanisms, (list, tuple)):
             raise ScramException(
-                "The 'mechanisms' parameter must be a list or tuple of mechanism names."
+                f"'{mechanisms}' The 'mechanisms' parameter must be a list or tuple of "
+                f"mechanism names."
+            )
+        if not len(mechanisms) > 0:
+            raise ScramException(
+                "The 'mechanisms' parameter must contain at least one mechanism name"
             )
 
-        _validate_channel_binding(channel_binding)
+        if channel_binding is None:
+            cb = None
+        else:
+            try:
+                cb_name_str, d_s = channel_binding
+            except ValueError:
+                raise ScramException(
+                    "Channel binding must be a tuple with two items",
+                    ServerError.OTHER_ERROR,
+                )
+
+            cb_name = CbName(cb_name_str)
+            cb_data = None
+            if isinstance(d_s, bytes):
+                cb_data = CBindData(d_s)
+            elif isinstance(d_s, (SSLSocket, SSLObject)):
+                ssl_socket = d_s
+                if cb_name == CbName("tls-unique"):
+                    cb_data = CBindData(ssl_socket.get_channel_binding(str(cb_name)))
+
+                elif cb_name == CbName("tls-server-end-point"):
+                    der = ssl_socket.getpeercert(binary_form=True)
+                    if der is None:
+                        raise ScramException(
+                            "There is no peer certificate for the SSL socket",
+                            ServerError.OTHER_ERROR,
+                        )
+                    cb_data = CBindData.from_der(der)
+
+                else:
+                    raise ScramException(
+                        "Channel binding name not recognized", ServerError.OTHER_ERROR
+                    )
+            else:
+                raise ScramException(
+                    "The second item of the channel_binding tuple must be of type "
+                    "bytes or ssl.SSLSocket",
+                    ServerError.OTHER_ERROR,
+                )
+
+            cb = ChannelBinding(cb_name, cb_data)
 
         ms = (ScramMechanism(m) for m in mechanisms)
-        mechs = [m for m in ms if not (channel_binding is None and m.use_binding)]
+        mechs = [m for m in ms if not (cb is None and m.use_binding)]
         if len(mechs) == 0:
             raise ScramException(
-                f"There are no suitable mechanisms in the list provided: {mechanisms}"
+                "The mechanisms in the 'mechanisms' parameter all require channel "
+                "binding but a 'channel_binding' parameter hasn't been provided"
             )
 
-        mech = sorted(mechs, key=attrgetter("strength"))[-1]
-        self.hf, self.use_binding = mech.hf, mech.use_binding
+        mech = max(mechs, key=attrgetter("strength"))
+        self.hf, use_binding = mech.hf, mech.use_binding
         self.mechanism_name = mech.name
 
-        self.c_nonce = _make_nonce() if c_nonce is None else c_nonce
-        self.username = username
-        self.password = password
-        self.channel_binding = channel_binding
+        self.c_nonce = Nonce.create() if c_nonce is None else Nonce(c_nonce)
+        self.username = Username(username)
+        self.password = Password(password)
+        self.cb = cb
         self.stage = None
+        self.gs2_header = Gs2Header.from_binding(self.cb, use_binding)
 
     def _set_stage(self, next_stage):
         _check_stage(ClientStage, self.stage, next_stage)
@@ -234,7 +536,7 @@ class ScramClient:
     def get_client_first(self):
         self._set_stage(ClientStage.get_client_first)
         self.client_first_bare, client_first = _get_client_first(
-            self.username, self.c_nonce, self.channel_binding, self.use_binding
+            self.username, self.c_nonce, self.gs2_header
         )
         return client_first
 
@@ -242,7 +544,7 @@ class ScramClient:
         self._set_stage(ClientStage.set_server_first)
         self.server_first = message
         self.nonce, self.salt, self.iterations = _set_server_first(
-            message, self.c_nonce
+            ServerFirst(message), self.c_nonce
         )
 
     def get_client_final(self):
@@ -255,14 +557,14 @@ class ScramClient:
             self.nonce,
             self.client_first_bare,
             self.server_first,
-            self.channel_binding,
-            self.use_binding,
+            self.cb,
+            self.gs2_header,
         )
         return cfinal
 
     def set_server_final(self, message):
         self._set_stage(ClientStage.set_server_final)
-        _set_server_final(message, self.server_signature)
+        _set_server_final(ServerFinal(message), self.server_signature)
 
 
 def set_error(f):
@@ -274,26 +576,25 @@ def set_error(f):
             if e.server_error is not None:
                 self.error = e.server_error
                 self.stage = ServerStage.set_client_final
-            raise e
+            raise
 
     return wrapper
 
 
 class ScramServer:
-    def __init__(self, mechanism, auth_fn, channel_binding=None, s_nonce=None):
-        _validate_channel_binding(channel_binding)
-
-        self.channel_binding = channel_binding
-        self.s_nonce = _make_nonce() if s_nonce is None else s_nonce
+    def __init__(self, mechanism, auth_fn, cb=None, s_nonce=None):
+        self.cb = cb
+        self.s_nonce = Nonce.create() if s_nonce is None else s_nonce
         self.auth_fn = auth_fn
         self.stage = None
         self.server_signature = None
         self.error = None
+        self.nonce = None
 
         self._set_mechanism(mechanism)
 
     def _set_mechanism(self, mechanism):
-        if mechanism.use_binding and self.channel_binding is None:
+        if mechanism.use_binding and self.cb is None:
             raise ScramException(
                 "The mechanism requires channel binding, and so channel_binding can't "
                 "be None."
@@ -306,22 +607,33 @@ class ScramServer:
 
     @set_error
     def set_client_first(self, client_first):
+
+        if not isinstance(client_first, str):
+            raise ScramException(
+                "The client_first message must be a str",
+                ServerError.OTHER_ERROR,
+            )
         self._set_stage(ServerStage.set_client_first)
         (
             self.nonce,
-            self.user,
             self.client_first_bare,
             upgrade_mechanism,
+            self.gs2_header,
+            self.salt,
+            self.stored_key,
+            self.server_key,
+            self.i,
         ) = _set_client_first(
-            client_first, self.s_nonce, self.channel_binding, self.m.use_binding
+            client_first,
+            self.s_nonce,
+            self.cb,
+            self.m.use_binding,
+            self.auth_fn,
         )
 
         if upgrade_mechanism:
             mech = ScramMechanism(f"{self.m.name}-PLUS")
             self._set_mechanism(mech)
-
-        salt, self.stored_key, self.server_key, self.i = self.auth_fn(self.user)
-        self.salt = b64enc(salt)
 
     @set_error
     def get_server_first(self):
@@ -338,14 +650,14 @@ class ScramServer:
         self._set_stage(ServerStage.set_client_final)
         self.server_signature = _set_client_final(
             self.m.hf,
-            client_final,
-            self.s_nonce,
+            ClientFinal(client_final),
+            self.nonce,
             self.stored_key,
             self.server_key,
             self.client_first_bare,
             self.server_first,
-            self.channel_binding,
-            self.m.use_binding,
+            self.cb,
+            self.gs2_header,
         )
 
     @set_error
@@ -354,17 +666,9 @@ class ScramServer:
         return _get_server_final(self.server_signature, self.error)
 
 
-def _make_nonce():
-    return str(uuid4()).replace("-", "")
-
-
 def _make_auth_message(client_first_bare, server_first, client_final_without_proof):
     msg = client_first_bare, server_first, client_final_without_proof
     return uenc(",".join(msg))
-
-
-def _make_salted_password(hf, password, salt, iterations):
-    return hi(hf, uenc(saslprep(password)), salt, iterations)
 
 
 def _c_key_stored_key_s_key(hf, salted_password):
@@ -377,185 +681,462 @@ def _c_key_stored_key_s_key(hf, salted_password):
 
 def _check_client_key(hf, stored_key, auth_msg, proof):
     client_signature = hmac(hf, stored_key, auth_msg)
-    client_key = xor(client_signature, b64dec(proof))
+    try:
+        client_key = xor(client_signature, proof)
+    except ValueError as e:
+        raise ScramException(
+            "Can't create client key.", ServerError.INVALID_PROOF
+        ) from e
+
     key = h(hf, client_key)
 
-    if key != stored_key:
-        raise ScramException("The client keys don't match.", SERVER_ERROR_INVALID_PROOF)
+    if not compare_digest(key, stored_key):
+        raise ScramException("The client keys don't match.", ServerError.INVALID_PROOF)
 
 
-def _make_gs2_header(channel_binding, use_binding):
-    if channel_binding is None:
-        return "n", "n,,"
-    else:
-        if use_binding:
-            channel_type, _ = channel_binding
-            return "p", f"p={channel_type},,"
+class Gs2Header:
+    # gs2-header      = gs2-cbind-flag "," [ authzid ] ","
+    def __init__(self, gs2_char, cb_name):
+        self.gs2_char = gs2_char
+        if not isinstance(cb_name, (NoneType, CbName)):
+            raise ScramException("must be CbName or None")
+        self.cb_name = cb_name
+
+    def __str__(self):
+        if self.gs2_char == "n":
+            return "n,,"
+        elif self.gs2_char == "y":
+            return "y,,"
+        elif self.gs2_char == "p":
+            return f"p={self.cb_name},,"
         else:
-            return "y", "y,,"
+            raise ScramException("Invalid GS2 char")
 
+    def __bytes__(self):
+        return str(self).encode("ascii")
 
-def _make_cbind_input(channel_binding, use_binding):
-    gs2_cbind_flag, gs2_header = _make_gs2_header(channel_binding, use_binding)
-    gs2_header_bin = gs2_header.encode("ascii")
+    def __eq__(self, other):
+        return (
+            isinstance(other, Gs2Header)
+            and self.gs2_char == other.gs2_char
+            and self.cb_name == other.cb_name
+        )
 
-    if gs2_cbind_flag in ("y", "n"):
-        return gs2_header_bin
-    elif gs2_cbind_flag == "p":
-        _, cbind_data = channel_binding
-        return gs2_header_bin + cbind_data
-    else:
-        raise ScramException(f"The gs2_cbind_flag '{gs2_cbind_flag}' is not recognized")
+    def make_cbind_input(self, cb):
+        gs2_header_bin = bytes(self)
 
+        if self.gs2_char in ("y", "n"):
+            return gs2_header_bin
+        elif self.gs2_char == "p":
+            return gs2_header_bin + bytes(cb.data)
 
-def _parse_message(msg, desc, *validations):
-    m = {}
-    for p in msg.split(","):
-        if len(p) < 2 or p[1] != "=":
+    @classmethod
+    def from_str(cls, s):
+        try:
+            gs2_cbind_flag, authzid, trail = s.split(",")
+        except ValueError:
             raise ScramException(
-                f"Malformed {desc} message. Attributes must be separated by a ',' and "
-                f"each attribute must start with a letter followed by a '='",
-                SERVER_ERROR_OTHER_ERROR,
+                "The gs2-header must contain exactly two commas",
+                ServerError.OTHER_ERROR,
             )
-        m[p[0]] = p[2:]
 
-    m = {e[0]: e[2:] for e in msg.split(",")}
+        if gs2_cbind_flag == "y":
+            gs2_char, cb_name = "y", None
 
-    keystr = "".join(m.keys())
-    for validation in validations:
-        if keystr == validation:
-            return m
+        elif gs2_cbind_flag == "n":
+            gs2_char, cb_name = "n", None
 
-    if len(validations) == 1:
-        val_str = f"'{validations[0]}'"
-    else:
-        val_str = f"one of {validations}"
+        elif gs2_cbind_flag.startswith("p="):
+            gs2_char = "p"
 
-    raise ScramException(
-        f"Malformed {desc} message. Expected the attribute list to be {val_str} but "
-        f"found '{keystr}'",
-        SERVER_ERROR_OTHER_ERROR,
-    )
+            cb_name = CbName(gs2_cbind_flag[2:])
+
+        else:
+            raise ScramException(
+                "GS2 flag must be one of ('y', 'n', 'p=')", ServerError.OTHER_ERROR
+            )
+
+        if authzid != "":
+            raise ScramException(
+                "The GS2 authzid must be empty", ServerError.OTHER_ERROR
+            )
+
+        if trail != "":
+            raise ScramException(
+                "The gs2-header can't have characters after the last comma",
+                ServerError.OTHER_ERROR,
+            )
+        return cls(gs2_char, cb_name)
+
+    @classmethod
+    def from_binding(cls, cb, use_binding):
+        if cb is None:
+            gs2_char, cb_name = "n", None
+        else:
+            if use_binding:
+                gs2_char, cb_name = "p", cb.name
+            else:
+                gs2_char, cb_name = "y", None
+        return cls(gs2_char, cb_name)
 
 
-def _get_client_first(username, c_nonce, channel_binding, use_binding):
-    try:
-        u = saslprep(username)
-    except ScramException as e:
-        raise ScramException(e.args[0], SERVER_ERROR_INVALID_USERNAME_ENCODING)
+class Message:
+    PROTO_ATTRS = frozenset({"a", "n", "m", "r", "c", "s", "i", "p", "v", "e"})
 
-    bare = ",".join((f"n={u}", f"r={c_nonce}"))
-    _, gs2_header = _make_gs2_header(channel_binding, use_binding)
-    return bare, gs2_header + bare
+    def __init__(self, msg, desc, *expected_attr_strs):
+        if not isinstance(msg, str):
+            raise ScramException(
+                "A message must be of type str", ServerError.OTHER_ERROR
+            )
+        m = OrderedDict()
+        for p in msg.split(","):
+            if len(p) < 2 or p[1] != "=":
+                raise ScramException(
+                    f"Malformed {desc} message. Attributes must be separated by a ',' "
+                    f"and each attribute must start with a letter followed by a '='",
+                    ServerError.OTHER_ERROR,
+                )
+            k = p[0]
+            if not (k.isalpha() and k.isascii()):
+                raise ScramException(
+                    f"Malformed {desc} message. Attributes must be US-ASCII alpha "
+                    f"characters.",
+                    ServerError.OTHER_ERROR,
+                )
+            elif k == "m":
+                raise ScramException(
+                    "The 'm' attribute isn't supported by this version of the "
+                    "protocol.",
+                    ServerError.EXTENSIONS_NOT_SUPPORTED,
+                )
+            elif k in m:
+                raise ScramException(
+                    "Duplicate attributes not allowed in message",
+                    ServerError.OTHER_ERROR,
+                )
+
+            v = p[2:]
+            if v == "":
+                raise ScramException(
+                    f"Malformed {desc} message. Attribute values must at "
+                    f"least one character long",
+                    ServerError.OTHER_ERROR,
+                )
+            elif "\x00" in v:
+                raise ScramException(
+                    f"Malformed {desc} message. Attribute values can't "
+                    f"contain the NUL character",
+                    ServerError.OTHER_ERROR,
+                )
+            elif "," in v:
+                raise ScramException(
+                    f"Malformed {desc} message. Attribute values can't "
+                    f"contain the ',' character",
+                    ServerError.OTHER_ERROR,
+                )
+
+            m[k] = v
+
+        attr_list = [k if k in Message.PROTO_ATTRS else "*" for k in m]
+        attr_str = "".join(k for k, _ in groupby(attr_list))
+        if "*" in attr_str:
+            exp_strs = list(expected_attr_strs)
+        else:
+            exp_strs = [s.replace("*", "") for s in expected_attr_strs]
+
+        if attr_str not in exp_strs:
+            star_exp = (
+                " (where '*' is unrecognised attributes)" if "*" in attr_str else ""
+            )
+            raise ScramException(
+                f"Malformed {desc} message. Expected the attribute str to be one of "
+                f"{exp_strs} but found '{attr_str}'{star_exp}",
+                ServerError.OTHER_ERROR,
+            )
+
+        self._msg = OrderedDict()
+        for k, v_str in m.items():
+            match k:
+                case "n":
+                    v = Username.from_escaped(v_str)
+                case "r":
+                    v = Nonce(v_str)
+                case "s":
+                    v = Salt.from_str(v_str)
+                case "i":
+                    v = IterationCount.from_str(v_str)
+                case "p":
+                    v = b64dec(v_str)
+                case "v":
+                    v = b64dec(v_str)
+                case "e":
+                    try:
+                        v = ServerError(v_str)
+                    except ValueError:
+                        raise ScramException("The server returned an invalid error")
+                case _:
+                    v = v_str
+
+            self._msg[k] = v
+
+    def __getitem__(self, key):
+        return self._msg[key]
+
+    def items(self):
+        return self._msg.items()
+
+    def __contains__(self, key):
+        return key in self._msg
+
+    def __len__(self):
+        return len(self._msg)
+
+    def _iter__(self):
+        return iter(self._msg)
 
 
-def _set_client_first(client_first, s_nonce, channel_binding, use_binding):
+class ClientFirstBare(Message):
+    def __init__(self, message):
+        super().__init__(message, "client_first_bare", "nr*")
+
+
+class ServerFirst(Message):
+    def __init__(self, message):
+        super().__init__(message, "server first", "rsi*", "e*")
+
+
+class ClientFinal(Message):
+    def __init__(self, message):
+        super().__init__(message, "client final", "cr*p")
+
+
+class ServerFinal(Message):
+    def __init__(self, message):
+        super().__init__(message, "server final", "v*", "e*")
+
+
+class Username:
+    def __init__(self, username):
+        try:
+            self.username = saslprep(username)
+        except ScramException as e:
+            raise ScramException(e.args[0], ServerError.INVALID_USERNAME_ENCODING)
+
+        if len(self.username) == 0:
+            raise ScramException(
+                "The username cannot be empty", ServerError.OTHER_ERROR
+            )
+
+    def __str__(self):
+        return self.username
+
+    def __eq__(self, other):
+        return isinstance(other, Username) and self.username == other.username
+
+    def escape(self):
+        return _username_escape(self.username)
+
+    @classmethod
+    def from_escaped(cls, username):
+        return cls(_username_unescape(username))
+
+
+ESCAPE_EQUALS = "=3D"
+ESCAPE_COMMA = "=2C"
+
+
+def _username_escape(username):
+    return username.replace("=", ESCAPE_EQUALS).replace(",", ESCAPE_COMMA)
+
+
+def _username_unescape(username):
+    for i in (i for i, c in enumerate(username) if c == "="):
+        if username[i : i + 3] not in (ESCAPE_EQUALS, ESCAPE_COMMA):
+            raise ScramException(
+                "An '=' in a username must be followed by '3D', or  '2C'",
+                ServerError.INVALID_USERNAME_ENCODING,
+            )
+    return username.replace(ESCAPE_COMMA, ",").replace(ESCAPE_EQUALS, "=")
+
+
+class AuthFn:
+    def __init__(self, auth_fn):
+        if not callable(auth_fn):
+            raise ScramException(
+                "The 'auth_fn' must be callable", ServerError.OTHER_ERROR
+            )
+        self.auth_fn = auth_fn
+
+    def __call__(self, username):
+        try:
+            result = self.auth_fn(str(username))  # pyright: ignore[reportGeneralTypeIssues]
+        except Exception as e:
+            raise ScramException("auth_fn exception", ServerError.NO_RESOURCES) from e
+
+        if result is None:
+            raise ScramException("Unknown user", ServerError.UNKNOWN_USER)
+
+        if not isinstance(result, tuple):
+            raise ScramException(
+                "auth_fun must return None or a tuple", ServerError.OTHER_ERROR
+            )
+
+        if len(result) != 4:
+            raise ScramException(
+                "auth_fun must return a tuple with exactly four items",
+                ServerError.OTHER_ERROR,
+            )
+
+        salt, stored_key, server_key, i = result
+
+        if not isinstance(stored_key, bytes):
+            raise ScramException(
+                f"The 'stored_key' must be of type bytes, "
+                f"but found type {type(stored_key)}",
+                ServerError.OTHER_ERROR,
+            )
+
+        if not isinstance(server_key, bytes):
+            raise ScramException(
+                f"The 'server_key' must be of type bytes, "
+                f"but found type {type(server_key)}",
+                ServerError.OTHER_ERROR,
+            )
+
+        return (
+            Salt(salt),
+            stored_key,
+            server_key,
+            IterationCount(i),
+        )
+
+
+class Password:
+    def __init__(self, password):
+        try:
+            self.password = saslprep(password)
+        except ScramException as e:
+            raise ScramException(e.args[0], ServerError.OTHER_ERROR)
+
+    def __bytes__(self):
+        return uenc(self.password)
+
+
+def _make_message(**kwargs):
+    return ",".join((f"{k}={v}" for k, v in kwargs.items()))
+
+
+def _get_client_first(username, c_nonce, gs2_header):
+    bare = _make_message(n=username.escape(), r=c_nonce)
+    return bare, f"{gs2_header}{bare}"
+
+
+def _set_client_first(client_first, s_nonce, cb, use_binding, auth_fn):
     try:
         first_comma = client_first.index(",")
         second_comma = client_first.index(",", first_comma + 1)
     except ValueError:
         raise ScramException(
-            "The client sent a malformed first message",
-            SERVER_ERROR_OTHER_ERROR,
+            "The client sent a malformed first message", ServerError.OTHER_ERROR
         )
-    gs2_header = client_first[:second_comma].split(",")
-    try:
-        gs2_cbind_flag = gs2_header[0]
-        gs2_char = gs2_cbind_flag[0]
-    except IndexError:
-        raise ScramException(
-            "The client sent malformed gs2 data",
-            SERVER_ERROR_OTHER_ERROR,
-        )
+    gs2_header = Gs2Header.from_str(client_first[: second_comma + 1])
     upgrade_mechanism = False
 
-    if gs2_char == "y":
-        if channel_binding is not None:
+    if gs2_header.gs2_char == "y":
+        if cb is not None:
             raise ScramException(
-                "Recieved GS2 flag 'y' which indicates that the client doesn't think "
+                "Received GS2 flag 'y' which indicates that the client doesn't think "
                 "the server supports channel binding, but in fact it does",
-                SERVER_ERROR_SERVER_DOES_SUPPORT_CHANNEL_BINDING,
+                ServerError.SERVER_DOES_SUPPORT_CHANNEL_BINDING,
             )
 
-    elif gs2_char == "n":
+    elif gs2_header.gs2_char == "n":
         if use_binding:
             raise ScramException(
                 "Received GS2 flag 'n' which indicates that the client doesn't require "
                 "channel binding, but the server does",
-                SERVER_ERROR_SERVER_DOES_SUPPORT_CHANNEL_BINDING,
+                ServerError.SERVER_DOES_SUPPORT_CHANNEL_BINDING,
             )
 
-    elif gs2_char == "p":
-        if channel_binding is None:
+    elif gs2_header.gs2_char == "p":
+        if cb is None:
             raise ScramException(
                 "Received GS2 flag 'p' which indicates that the client requires "
                 "channel binding, but the server does not",
-                SERVER_ERROR_CHANNEL_BINDING_NOT_SUPPORTED,
+                ServerError.CHANNEL_BINDING_NOT_SUPPORTED,
             )
         if not use_binding:
             upgrade_mechanism = True
 
-        channel_type, _ = channel_binding
-        cb_name = gs2_cbind_flag.split("=")[-1]
+        channel_type = cb.name
+        cb_name = gs2_header.cb_name
         if cb_name != channel_type:
             raise ScramException(
-                f"Received channel binding name {cb_name} but this server supports the "
-                f"channel binding name {channel_type}",
-                SERVER_ERROR_UNSUPPORTED_CHANNEL_BINDING_TYPE,
+                f"Received channel binding name doesn't match the channel binding "
+                f"name of the server: {channel_type}",
+                ServerError.UNSUPPORTED_CHANNEL_BINDING_TYPE,
             )
 
-    else:
-        raise ScramException(
-            f"Received GS2 flag {gs2_char} which isn't recognized",
-            SERVER_ERROR_OTHER_ERROR,
-        )
-
     client_first_bare = client_first[second_comma + 1 :]
-    msg = _parse_message(client_first_bare, "client first bare", "nr")
+    msg = ClientFirstBare(client_first_bare)
 
     c_nonce = msg["r"]
     nonce = c_nonce + s_nonce
     user = msg["n"]
 
-    return nonce, user, client_first_bare, upgrade_mechanism
+    salt, stored_key, server_key, i = auth_fn(user)
+
+    return (
+        nonce,
+        client_first_bare,
+        upgrade_mechanism,
+        gs2_header,
+        salt,
+        stored_key,
+        server_key,
+        i,
+    )
 
 
 def _get_server_first(nonce, salt, iterations):
-    return ",".join((f"r={nonce}", f"s={salt}", f"i={iterations}"))
+    return _make_message(r=nonce, s=salt, i=iterations)
 
 
-def _set_server_first(server_first, c_nonce):
-    msg = _parse_message(server_first, "server first", "rsi")
+def _set_server_first(msg, c_nonce):
     if "e" in msg:
-        raise ScramException(f"The server returned the error: {msg['e']}")
+        raise ScramException("The server returned an error", msg["e"])
 
     nonce = msg["r"]
     salt = msg["s"]
-    iterations = int(msg["i"])
+    i = msg["i"]
 
     if not nonce.startswith(c_nonce):
-        raise ScramException("Client nonce doesn't match.", SERVER_ERROR_OTHER_ERROR)
+        raise ScramException("Client nonce doesn't match.", ServerError.OTHER_ERROR)
 
-    return nonce, salt, iterations
+    if not len(nonce) > len(c_nonce):
+        raise ScramException(
+            "The nonce must be longer than the client nonce", ServerError.OTHER_ERROR
+        )
+
+    return nonce, salt, i
 
 
 def _get_client_final(
     hf,
     password,
-    salt_str,
+    salt,
     iterations,
     nonce,
     client_first_bare,
     server_first,
     channel_binding,
-    use_binding,
+    gs2_header,
 ):
-    salt = b64dec(salt_str)
-    salted_password = _make_salted_password(hf, password, salt, iterations)
+    salted_password = hi(hf, bytes(password), bytes(salt), iterations)
     client_key, stored_key, server_key = _c_key_stored_key_s_key(hf, salted_password)
 
-    cbind_input = _make_cbind_input(channel_binding, use_binding)
-    client_final_without_proof = f"c={b64enc(cbind_input)},r={nonce}"
+    cbind_input = gs2_header.make_cbind_input(channel_binding)
+    client_final_without_proof = _make_message(c=b64enc(cbind_input), r=nonce)
     auth_msg = _make_auth_message(
         client_first_bare, server_first, client_final_without_proof
     )
@@ -564,131 +1145,65 @@ def _get_client_final(
     client_proof = xor(client_key, client_signature)
     server_signature = hmac(hf, server_key, auth_msg)
     client_final = f"{client_final_without_proof},p={b64enc(client_proof)}"
-    return b64enc(server_signature), client_final
-
-
-SERVER_ERROR_INVALID_ENCODING = "invalid-encoding"
-SERVER_ERROR_EXTENSIONS_NOT_SUPPORTED = "extensions-not-supported"
-SERVER_ERROR_INVALID_PROOF = "invalid-proof"
-SERVER_ERROR_INVALID_ENCODING = "invalid-encoding"
-SERVER_ERROR_CHANNEL_BINDINGS_DONT_MATCH = "channel-bindings-dont-match"
-SERVER_ERROR_SERVER_DOES_SUPPORT_CHANNEL_BINDING = "server-does-support-channel-binding"
-SERVER_ERROR_SERVER_DOES_NOT_SUPPORT_CHANNEL_BINDING = (
-    "server does not support channel binding"
-)
-SERVER_ERROR_CHANNEL_BINDING_NOT_SUPPORTED = "channel-binding-not-supported"
-SERVER_ERROR_UNSUPPORTED_CHANNEL_BINDING_TYPE = "unsupported-channel-binding-type"
-SERVER_ERROR_UNKNOWN_USER = "unknown-user"
-SERVER_ERROR_INVALID_USERNAME_ENCODING = "invalid-username-encoding"
-SERVER_ERROR_NO_RESOURCES = "no-resources"
-SERVER_ERROR_OTHER_ERROR = "other-error"
+    return server_signature, client_final
 
 
 def _set_client_final(
     hf,
-    client_final,
-    s_nonce,
+    msg,
+    nonce,
     stored_key,
     server_key,
     client_first_bare,
     server_first,
     channel_binding,
-    use_binding,
+    gs2_header,
 ):
-    msg = _parse_message(client_final, "client final", "crp")
     chan_binding = msg["c"]
-
-    nonce = msg["r"]
+    try:
+        chan_binding_bin = b64dec(chan_binding)
+    except ScramException as e:
+        raise ScramException(
+            f"The channel binding isn't correctly encoded: {e}",
+            ServerError.INVALID_ENCODING,
+        ) from e
+    msg_nonce = msg["r"]
     proof = msg["p"]
-    if use_binding and b64dec(chan_binding) != _make_cbind_input(
-        channel_binding, use_binding
+    if not compare_digest(
+        chan_binding_bin,
+        gs2_header.make_cbind_input(channel_binding),
     ):
         raise ScramException(
             "The channel bindings don't match.",
-            SERVER_ERROR_CHANNEL_BINDINGS_DONT_MATCH,
+            ServerError.CHANNEL_BINDINGS_DONT_MATCH,
         )
 
-    if not nonce.endswith(s_nonce):
-        raise ScramException("Server nonce doesn't match.", SERVER_ERROR_OTHER_ERROR)
+    if not nonce == msg_nonce:
+        raise ScramException("Server nonce doesn't match.", ServerError.OTHER_ERROR)
 
-    client_final_without_proof = f"c={chan_binding},r={nonce}"
+    client_final_without_proof = ",".join(
+        [f"{k}={v}" for k, v in msg.items() if k != "p"]
+    )
     auth_msg = _make_auth_message(
         client_first_bare, server_first, client_final_without_proof
     )
     _check_client_key(hf, stored_key, auth_msg, proof)
 
-    sig = hmac(hf, server_key, auth_msg)
-    return b64enc(sig)
+    return hmac(hf, server_key, auth_msg)
 
 
 def _get_server_final(server_signature, error):
-    return f"v={server_signature}" if error is None else f"e={error}"
-
-
-def _set_server_final(message, server_signature):
-    msg = _parse_message(message, "server final", "v", "e")
-    if "e" in msg:
-        raise ScramException(f"The server returned the error: {msg['e']}")
-
-    if server_signature != msg["v"]:
-        raise ScramException(
-            "The server signature doesn't match.", SERVER_ERROR_OTHER_ERROR
-        )
-
-
-def saslprep(source):
-    # mapping stage
-    #   - map non-ascii spaces to U+0020 (stringprep C.1.2)
-    #   - strip 'commonly mapped to nothing' chars (stringprep B.1)
-    data = "".join(" " if in_table_c12(c) else c for c in source if not in_table_b1(c))
-
-    # normalize to KC form
-    data = unicodedata.normalize("NFKC", data)
-    if not data:
-        return ""
-
-    # check for invalid bi-directional strings.
-    # stringprep requires the following:
-    #   - chars in C.8 must be prohibited.
-    #   - if any R/AL chars in string:
-    #       - no L chars allowed in string
-    #       - first and last must be R/AL chars
-    # this checks if start/end are R/AL chars. if so, prohibited loop
-    # will forbid all L chars. if not, prohibited loop will forbid all
-    # R/AL chars instead. in both cases, prohibited loop takes care of C.8.
-    is_ral_char = in_table_d1
-    if is_ral_char(data[0]):
-        if not is_ral_char(data[-1]):
-            raise ScramException(
-                "malformed bidi sequence", SERVER_ERROR_INVALID_ENCODING
-            )
-        # forbid L chars within R/AL sequence.
-        is_forbidden_bidi_char = in_table_d2
+    if error is None:
+        return _make_message(v=b64enc(server_signature))
     else:
-        # forbid R/AL chars if start not setup correctly; L chars allowed.
-        is_forbidden_bidi_char = is_ral_char
+        return _make_message(e=error.value)
 
-    # check for prohibited output
-    # stringprep tables A.1, B.1, C.1.2, C.2 - C.9
-    for c in data:
-        # check for chars mapping stage should have removed
-        assert not in_table_b1(c), "failed to strip B.1 in mapping stage"
-        assert not in_table_c12(c), "failed to replace C.1.2 in mapping stage"
 
-        # check for forbidden chars
-        for f, msg in (
-            (in_table_a1, "unassigned code points forbidden"),
-            (in_table_c21_c22, "control characters forbidden"),
-            (in_table_c3, "private use characters forbidden"),
-            (in_table_c4, "non-char code points forbidden"),
-            (in_table_c5, "surrogate codes forbidden"),
-            (in_table_c6, "non-plaintext chars forbidden"),
-            (in_table_c7, "non-canonical chars forbidden"),
-            (in_table_c8, "display-modifying/deprecated chars forbidden"),
-            (in_table_c9, "tagged characters forbidden"),
-            (is_forbidden_bidi_char, "forbidden bidi character"),
-        ):
-            if f(c):
-                raise ScramException(msg, SERVER_ERROR_INVALID_ENCODING)
+def _set_server_final(msg, server_signature):
+    if "e" in msg:
+        raise ScramException("The server returned an error", msg["e"])
 
-    return data
+    if not compare_digest(server_signature, msg["v"]):
+        raise ScramException(
+            "The server signature doesn't match.", ServerError.OTHER_ERROR
+        )

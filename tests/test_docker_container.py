@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -17,7 +17,7 @@ from tests.docker_container import Container, DockerError, Leftovers, created_at
 
 ID = "0123456789abcdef"  # what the fake CLI answers `docker run` with
 LOGS = "PostgreSQL init process complete; ready for start up."
-NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
 
 def created(minutes_ago: int, now: datetime, zone: str = "+0000 UTC") -> str:
@@ -38,7 +38,7 @@ class FakeCli:
         self.calls: list[tuple[tuple[str, ...], bytes | None]] = []
         # What `docker ps -a --filter label=…` says: a container's id, its age in minutes, its state, the
         # token of its run; two leftovers of a crashed run, two hours old, unless a test says otherwise.
-        self.now = datetime.now(timezone.utc)  # the clock the ages are read against
+        self.now = datetime.now(UTC)  # the clock the ages are read against
         self.listed: list[tuple[str, int, str, str]] = [
             ("leftover1", 120, "exited", "aaa"),
             ("leftover2", 120, "running", "bbb"),
@@ -236,7 +236,7 @@ class TestCreatedAt:
 
 class TestLeftovers:
     """remove_leftovers(): a crashed run's containers by the label and their age; another run's, going on
-    right now on the same machine (3.9 and 3.14 side by side), are kept and said of once."""
+    right now on the same machine (3.11 and 3.14 side by side), are kept and said of once."""
 
     def test_the_labelled_ones_are_listed_with_time_state_and_token_and_the_old_ones_removed(
         self, cli: FakeCli, capsys: pytest.CaptureFixture[str]
