@@ -115,6 +115,16 @@ def test_a_new_run_cancels_the_one_it_supersedes(name: str) -> None:
     assert "github.event_name == 'schedule' && 'night'" in text(name)
 
 
+def test_a_tag_publishes_the_wheel_to_pypi_beside_the_archive() -> None:
+    """The GitHub Release served users without git; pip and uvx had nothing to install. The wheel
+    goes out with the same tag, by trusted publishing: no token to keep or rotate (ADR 0016)."""
+    release = text("release.yml")
+    job = release.split("\n  pypi:\n", 1)[1]
+    assert "github.ref_type == 'tag'" in job
+    assert "pypa/gh-action-pypi-publish@" in job
+    assert "id-token: write" in job
+
+
 def test_the_windows_leg_measures_the_coverage_of_its_own_code() -> None:
     """dpapi.py ran in no leg that measured anything: the number CI showed never saw it. The Windows
     leg now measures without a gate of its own — no single-platform leg could hold the whole project

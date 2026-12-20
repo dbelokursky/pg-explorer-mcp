@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+- Колесо на PyPI (ADR 0016). Тег vX.Y.Z публикует не только GitHub Release, но и wheel со sdist:
+  `pip install pg-explorer-mcp` / `uvx pg-explorer-mcp` — тот же сервер без git-клона, для клиентов,
+  которым нужна команда. Trusted publishing, токена нет; классификатор `Private :: Do Not Upload`
+  снят, `project.urls` добавлены. Регистрация pending publisher на pypi.org — один ручной шаг
+  владельца, до неё нога внятно падает.
+
 - Минимальный Python — 3.11 (ADR 0015, супрессия ADR 0013). 3.9 в EOL с октября 2025; цена её
   удержания росла: vendored scramp стоял на 1.4.6 (12 hardening-релизов позади), mypy ниже 2,
   pytest ниже 9, uv.lock держал 3.9-ветку, ради которой аудит игнорировал PYSEC-2026-1845. Теперь

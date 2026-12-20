@@ -16,7 +16,7 @@ does today without breaking the main rule: a clone of the repository runs on bar
 | Third-party packages | `src/pg_explorer_mcp/_vendor/`, the package adds the folder to `sys.path` itself | this is what pip does (`pip/_vendor`); the files stay exactly as they are on PyPI, which `scripts/check_vendor.py` checks |
 | Metadata and settings | `pyproject.toml` (PEP 621), dependency groups (PEP 735) | one file instead of `setup.py`, `requirements-dev.txt` and separate linter configs |
 | Environment | uv with `uv.lock`, `.python-version` = 3.11 | reproducible tool versions; development runs on the oldest Python the server asks of its users (ADR 0015) |
-| Build | `uv_build` | needed so that uv installs the project into the environment in editable mode; the project does not go to PyPI (`Private :: Do Not Upload`) |
+| Build | `uv_build` | needed so that uv installs the project into the environment in editable mode; the wheel and the sdist go to PyPI with every tag (ADR 0016) |
 | Linter and formatter | ruff | replaces flake8, isort, black, pyupgrade and bandit with one fast tool |
 | Types | mypy in strict mode | ниже 2 держался ради 3.9 (ADR 0013); пол ушёл — пин ушёл |
 | Tests | pytest, fixtures, `parametrize`, the `integration` marker | the de facto standard; each SQL check case is a separate named test |

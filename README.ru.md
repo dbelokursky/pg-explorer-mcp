@@ -80,6 +80,28 @@ qwen extensions link "$(pwd)"                                    # контек�
 Можно и короче: подключите расширение (`qwen extensions link`), перезапустите Qwen Code и
 выполните в нём `/pg:setup`. Агент сам найдёт Python, запустит `install.py` и разберёт подсказки.
 
+Без git? `pip install pg-explorer-mcp` (или `uvx pg-explorer-mcp` на один запуск без установки)
+ставит команду `pg-explorer-mcp` в PATH — тот же сервер, хранилище паролей и проверки только для
+чтения, но без `install.py` и настроек агента: укажите клиенту команду и свои переменные `PG*`
+([ADR 0016](docs/adr/0016-pypi.md)):
+
+```json
+{
+  "mcpServers": {
+    "pg": {
+      "command": "pg-explorer-mcp",
+      "timeout": 30000,
+      "env": {
+        "PGHOST": "db.example.com",
+        "PGDATABASE": "app",
+        "PGUSER": "mcp_agent",
+        "PG_EXPLORER_MCP_PASSWORD_STORE": "keyring"
+      }
+    }
+  }
+}
+```
+
 Подключения к стендам уже есть в DBeaver, DataGrip или в `pg_service.conf`? `python3 install.py import dbeaver`
 (или `import datagrip`) покажет, что перенесёт, а `/pg:import` сделает то же через агента:
 [много стендов](#много-стендов).
@@ -1143,8 +1165,9 @@ psql -d app -v role=mcp_agent -v password='…' -v schemas=sales,reports -v owne
 репозитории; нужен только сетевой доступ к базе.
 
 **Пакет `pg-mcp` на PyPI — это этот сервер?** Нет, это другой проект; до 0.8.0 этот сервер тоже назывался
-pg-mcp. На PyPI его нет, он ставится только с GitHub — клоном или архивом выпуска ([шаг 1](#1-код)):
-`pip install pg-mcp` и `uvx pg-mcp` поставят другой проект.
+pg-mcp. Этот сервер на PyPI — `pg-explorer-mcp` ([ADR 0016](docs/adr/0016-pypi.md)); с GitHub он
+тоже ставится, клоном или архивом выпуска ([шаг 1](#1-код)). `pip install pg-mcp` и `uvx pg-mcp`
+поставят другой проект.
 
 **Может ли агент что-то изменить в базе?** Нет. Даже если модель обманет текст из самих данных,
 запрос остановят права роли, транзакция только для чтения и проверка текста.
