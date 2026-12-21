@@ -45,7 +45,7 @@ def fake_root(tmp_path: Path, changelog_version: str) -> Path:
     for manifest in ("gigacode-extension.json", "qwen-extension.json"):
         (tmp_path / manifest).write_text('{"name": "pg-explorer-mcp", "version": "1.2.0"}\n', encoding="utf-8")
     (tmp_path / "CHANGELOG.md").write_text(
-        f"# Изменения\n\n## Не выпущено\n\n- later\n\n## {changelog_version} — 2026-01-01\n\n- one\n- two\n\n"
+        f"# Changes\n\n## Unreleased\n\n- later\n\n## {changelog_version} — 2026-01-01\n\n- one\n- two\n\n"
         "## 1.0.0 — 2025-12-01\n\n- old\n",
         encoding="utf-8",
     )
@@ -177,7 +177,7 @@ def test_bump_writes_the_version_everywhere_and_opens_a_new_unreleased(tmp_path:
     assert (
         (root / "CHANGELOG.md")
         .read_text(encoding="utf-8")
-        .startswith("# Изменения\n\n## Не выпущено\n\n## 1.3.0 — 2026-02-02\n\n- later\n")
+        .startswith("# Changes\n\n## Unreleased\n\n## 1.3.0 — 2026-02-02\n\n- later\n")
     )
     assert release.notes("1.3.0", root / "CHANGELOG.md") == "- later\n"
 
@@ -214,8 +214,8 @@ def test_a_file_that_declares_no_version_is_named(tmp_path: Path) -> None:
 
 def test_bump_needs_an_unreleased_section_to_become_the_release(tmp_path: Path) -> None:
     root = fake_root(tmp_path, "1.2.0")
-    (root / "CHANGELOG.md").write_text("# Изменения\n\n## 1.2.0 — 2026-01-01\n\n- one\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"CHANGELOG\.md has no `## Не выпущено` section to become 1\.3\.0"):
+    (root / "CHANGELOG.md").write_text("# Changes\n\n## 1.2.0 — 2026-01-01\n\n- one\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"CHANGELOG\.md has no `## Unreleased` section to become 1\.3\.0"):
         release.bump("1.3.0", root, lock=False)
 
 

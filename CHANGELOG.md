@@ -1,1362 +1,393 @@
-# Изменения
+# Changes
 
-## Не выпущено
+## Unreleased
+
+- Release notes and ADRs are now written in English. The notes of every published release have been edited to English as well, and the changelog — their source — is translated in full; quoted fragments of the server's Russian answers stay Russian, as quotes.
 
 ## 0.17.0 — 2026-12-20
 
-- Колесо на PyPI (ADR 0016). Тег vX.Y.Z публикует не только GitHub Release, но и wheel со sdist:
-  `pip install pg-explorer-mcp` / `uvx pg-explorer-mcp` — тот же сервер без git-клона, для клиентов,
-  которым нужна команда. Trusted publishing, токена нет; классификатор `Private :: Do Not Upload`
-  снят, `project.urls` добавлены. Регистрация pending publisher на pypi.org — один ручной шаг
-  владельца, до неё нога внятно падает.
+- The wheel is on PyPI (ADR 0016). A `vX.Y.Z` tag publishes not only the GitHub Release but also the wheel and the sdist: `pip install pg-explorer-mcp` / `uvx pg-explorer-mcp` — the same server without a git clone, for clients that need a command. Trusted publishing, no token; the `Private :: Do Not Upload` classifier is dropped and `project.urls` added. Registering the pending publisher on pypi.org is the owner's one manual step; until it is done the leg fails with a clear error.
 
-- Минимальный Python — 3.11 (ADR 0015, супрессия ADR 0013). 3.9 в EOL с октября 2025; цена её
-  удержания росла: vendored scramp стоял на 1.4.6 (12 hardening-релизов позади), mypy ниже 2,
-  pytest ниже 9, uv.lock держал 3.9-ветку, ради которой аудит игнорировал PYSEC-2026-1845. Теперь
-  pg8000 1.31.6 со scramp 1.5.0 (пара, которую пинит pg8000), mypy 2.5 и pytest 9.1 актуальны,
-  ignore-лист аудита пуст, ноги CI — Python 3.11 и 3.14. Пользователю без Python 3.11 придётся
-  его поставить — README говорит об этом первым шагом.
+- The minimum Python is 3.11 (ADR 0015, superseding ADR 0013). 3.9 has been EOL since October 2025, and the price of keeping it kept growing: the vendored scramp stood at 1.4.6 (12 hardening releases behind), mypy below 2, pytest below 9, and uv.lock carried a 3.9 branch for which the audit ignored PYSEC-2026-1845. Now pg8000 1.31.6 with scramp 1.5.0 (the pair pg8000 pins), mypy 2.5 and pytest 9.1 are current, the audit's ignore list is empty, and the CI legs are Python 3.11 and 3.14. A user without Python 3.11 has to install it — the README says so in its first step.
 
 ## 0.16.0 — 2026-12-19
 
-- `top_queries` — самые тяжёлые запросы базы из pg_stat_statements (ADR 0014). Тул профиля
-  analyst, включается флагом `PG_EXPLORER_MCP_TOP_QUERIES=1` у входа: нормализованные тексты без
-  литералов, вызовы, суммарное и среднее время, до 20. База без расширения и роль без гранта
-  отвечают текстом-инструкцией (что включить, где грант), а не SQLSTATE; на сервере со стендами —
-  один стенд под логином его схемы. Грант — закомментированный в docs/role.sql: свежий PostgreSQL
-  даёт view чтение PUBLIC'у, грант нужен ужесточённому; view, никогда pg_monitor. Контейнер
-  интеграционных тестов несёт preload расширения, и ноги матрицы CI поднимают его сами —
-  services-контейнеру команды GitHub не задать; сервер без preload (виндовая нога) скипает файл:
-  CREATE EXTENSION без preload проходит молча, отказывает только сам view.
+- `top_queries` — the database's heaviest queries from pg_stat_statements (ADR 0014). A tool of the analyst profile, enabled by the entry's `PG_EXPLORER_MCP_TOP_QUERIES=1` flag: normalized texts without literals, call counts, total and mean time, up to 20. A database without the extension and a role without the grant are answered with an instruction (what to enable, where the grant is) rather than a SQLSTATE; on a server with stands — one stand, under its schema's login. The grant is commented out in docs/role.sql: a fresh PostgreSQL grants the view to PUBLIC, the grant is for a hardened one; the view, never pg_monitor. The integration-test container carries the extension's preload, and the CI matrix legs start it themselves — GitHub gives a services container no command; a server without the preload (the Windows leg) skips the file: CREATE EXTENSION without the preload passes silently, only the view itself refuses.
 
-- Виндовая нога CI меряет покрытие своего кода. `dpapi.py` исполнялся в Windows-ногах, но ни одна
-  меряющая нога его не видела — цифра покрытия о нём молчала. Теперь `windows-integration` собирает
-  `coverage.xml` (`--cov-fail-under=0`: одна платформа не может держать весь проект на 95) и
-  выкладывает артефактом рядом с линуксовым.
+- The Windows CI leg measures the coverage of its own code. `dpapi.py` ran in Windows legs, but no measuring leg ever saw it — the coverage number said nothing about it. Now `windows-integration` collects `coverage.xml` (`--cov-fail-under=0`: a single platform cannot hold the whole project to 95) and publishes it as an artifact beside the Linux one.
 
-- Убраны мёртвые `Pool.connect_timeout` и `Pool.statement_timeout`. Методов не звал никто в
-  проде — только тесты; их собственное чтение нуля уже расходилось с сессией. Поведение, которое
-  они проверяли (connect_timeout секции поверх настроя входа), живёт в `Target.env` — тест
-  переписан на его контракт.
+- The dead `Pool.connect_timeout` and `Pool.statement_timeout` are gone. Nothing in production called them — only tests did; their own reading of zero already disagreed with the session. The behavior they checked (a section's connect timeout over the entry's setting) lives in `Target.env` — the test was rewritten against its contract.
 
-- Правило «базы нет на стенде» — в одном месте. Отказ с перечнем известных баз собирался в
-  `Registry.target` и `_databases` из stand_tools независимо — своими списками и своим регистром
-  имён; правка одного молча отставала от другого. Теперь `Registry.unknown_database` — одно
-  чтение правила для обоих.
+- The "database not on this stand" rule is in one place. The refusal listing the known databases was assembled independently in `Registry.target` and in `_databases` of stand_tools — with their own lists and their own name casing; editing one silently left the other behind. Now `Registry.unknown_database` is the one reading of the rule for both.
 
-- Сборка `Server` — один `make_server` для обоих входов. Одиннадцать строк сбора копировались из
-  `build_tools` в `build_stand_tools`: новое поле `Server` пришлось бы добавлять в оба места, и
-  `offered` легко разошёлся бы. Поведение не изменилось.
+- The `Server` construction is one `make_server` for both entries. Eleven lines of assembly were copied from `build_tools` into `build_stand_tools`: a new `Server` field would have to be added in both places, and `offered` could easily drift. No behavior change.
 
-- CI: unit-ноги больше не поднимают контейнер PostgreSQL каждая. Полный набор гоняла и `unit`
-  (`uv run pytest` с автостартом контейнера), повторяя integration-16; теперь unit — `-m "not
-  integration"`, а Python 3.9 встречает базу своей ногой матрицы интеграции (16 × 3.9). `audit.yml`
-  и `codeql.yml` получили `concurrency`: новый пуш отменяет устаревшее сканирование, ночная прогонка
-  — своя группа. Нога покрытия (postgres 16) выкладывает `coverage.xml` артефактом.
+- CI: the unit legs no longer start a PostgreSQL container each. The full suite was also run by `unit` (`uv run pytest` with the container auto-started), repeating integration-16; now unit is `-m "not integration"`, and Python 3.9 meets the database through its own leg of the integration matrix (16 × 3.9). `audit.yml` and `codeql.yml` got `concurrency`: a new push cancels the superseded scan, the nightly run has its own group. The coverage leg (postgres 16) publishes `coverage.xml` as an artifact.
 
-- `status` и `db_health` предупреждают о суперпользовательской роли. Роль только для чтения из
-  docs/role.sql — первый слой защиты (ADR 0002): суперпользователь говорит, что этого слоя нет, и
-  молчание об этом выглядело как «всё в порядке». `server_info` принёс `is_superuser`, `status`
-  добавляет строку предупреждения после лимитов, `db_health` — перед проверками; обычная роль и
-  недоступная база — как прежде, без строки.
+- `status` and `db_health` warn about a superuser role. The read-only role from docs/role.sql is the first layer of defence (ADR 0002): a superuser says that layer is absent, and silence about it read as "all is well". `server_info` brought `is_superuser`, `status` adds a warning line after the limits, `db_health` before the checks; an ordinary role and an unreachable database are as before, without the line.
 
-- Непрочитываемые папки — как отсутствующие. Корпоративный профиль или папка под синхронизацией
-  могут запретить обход: листинг версий JetBrains, проекты DataGrip и поиск расширений редакторов
-  заканчивались трейсбеком `PermissionError` вместо внятного ответа. Теперь `_children()` возвращает
-  пустой список — инструмент просто не предлагается, импорт читает что может.
+- Unreadable folders count as absent. A corporate profile or a folder held by a sync tool can deny traversal: the JetBrains version listing, DataGrip projects and the editors' extension search ended in a `PermissionError` traceback instead of a sensible answer. Now `_children()` returns an empty list — the tool is simply not offered, and import reads what it can.
 
-- Предпросмотр экспорта говорит, какие хосты и TLS инструмент не возьмёт. Стенд с разными портами на
-  хосты уходил в pgAdmin и VS Code одним хостом (поле Port берёт одно число), SQLTools всегда берёт
-  первый хост, а без `sslmode` в реестре SQLTools соединяется без TLS — всё это молча, и превью
-  показывало подключение целым. Теперь в предпросмотре строки: «оставлен первый хост из
-  нескольких», «соединяется без TLS».
+- The export preview says which hosts and what TLS the tool will not take. A stand with different ports per host went into pgAdmin and VS Code with a single host (the Port field takes one number), SQLTools always takes the first host, and without `sslmode` in the registry SQLTools connects without TLS — all of it silently, and the preview showed the connection whole. Now the preview has the lines "left with the first host of several" and "connects without TLS".
 
-- Свёртка пустых ответов стендов узнаёт их по тому, что линия такая, а не по тому, что она говорит.
-  «40 стендов без совпадений» и подсказка «схема есть и на других стендах» ключевались на
-  переведённые строки (`lines[-1] == plural("rows.count", 0)` и ему подобные): правка текста или
-  формы пустого ответа молча прекращала свёртку — без единого падения. Пустой ответ теперь
-  заканчивается `NothingLine`, потомком `str`, снаружи неразличимым; свёртка спрашивает
-  `isinstance`.
+- The folding of empty stand answers recognizes them by what the line is, not by what it says. "40 stands with no matches" and the hint "the schema exists on other stands too" keyed on the translated strings (`lines[-1] == plural("rows.count", 0)` and its like): editing the text or the shape of the empty answer silently stopped the folding — without a single failure. An empty answer now ends with a `NothingLine`, a descendant of `str` indistinguishable from outside; the folding asks `isinstance`.
 
-- Строка журнала считает строки своего вызова, а не окна пула. Дельта `rows` бралась по бегущим
-  тоталам пула: поток стенда, заканчивающий statement после ответа своего вызова, но до своего
-  дедлайна, попадал счётом в окно следующего вызова — и его строка приписывала себе чужие строки.
-  Теперь у `Mark` есть свои счётчики, разносимые контекстом вызова в каждый поток стенда; `rows`
-  в строке журнала — из них. `Pool.settings` читает `_open` под локом, как его и меняют.
+- The log line counts the rows of its own call, not of the pool's window. The `rows` delta was taken from the pool's running totals: a stand thread finishing its statement after its own call's answer but before its deadline landed its count in the next call's window — and its log line credited itself with another call's rows. Now `Mark` has its own counters, carried by the call's context into every stand thread; the `rows` in the log line come from them. `Pool.settings` reads `_open` under the lock it is changed under.
 
-- `search_schema` выносит вердикт «схема читаема?» одним запросом, а не списком с `LIMIT 50`.
-  Принадлежность проверялась по усечённому списку читаемых схем: на базе с больше чем пятьюдесятью
-  схемами стоящая по алфавиту дальше отказывалась как закрытая — «роль не читает эти схемы» — вместо
-  честного «ничего не нашлось». Новый `SCHEMA_READABLE_SQL` спрашивает про одну схему; список
-  читаемых остался подсказкой в сообщении об ошибке.
+- `search_schema` decides "is the schema readable?" with one query instead of a `LIMIT 50` list. Membership was checked against a truncated list of readable schemas: on a database with more than fifty schemas, one standing later alphabetically was refused as closed — "the role does not read these schemas" — instead of an honest "nothing found". The new `SCHEMA_READABLE_SQL` asks about the one schema; the list of readable ones remains a hint in the error message.
 
-- `PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS=0` — «без лимита», как в PostgreSQL, — больше не режет сокет
-  грейсом несуществующего лимита. `socket_timeout` брал `0//1000+5` и обрывал долгий statement
-  сокетом: `_transact` гонял его второй раз, и исход был ложным `host_down` — «хост недоступен» у
-  живого хоста с просто долгим запросом. Теперь при нуле сокет ждёт столько, сколько говорит его
-  собственная настройка, как и при подключении; `Pool.statement_timeout` читает ноль так же, а не
-  как умолчание.
+- `PG_EXPLORER_MCP_STATEMENT_TIMEOUT_MS=0` — "no limit", as in PostgreSQL — no longer cuts the socket with the grace of a nonexistent limit. `socket_timeout` took `0//1000+5` and broke a long statement with the socket: `_transact` ran it a second time, and the outcome was a false `host_down` — "host is down" for a live host with a merely long query. Now with zero the socket waits as long as its own setting says, as it does when connecting; `Pool.statement_timeout` reads zero the same way rather than as the default.
 
-- Упавший ROLLBACK не губит прочитанное и не оставляет транзакцию открытой. Откат стоял в `finally`
-  блока инструкции, и его исключение перехватывалось внешним обработчиком: успешно прочитанные строки
-  выбрасывались как `QueryFailedError`, `close()` не вызывался, сессия оставалась «idle in
-  transaction» — следующий `BEGIN` шёл поверх старой транзакции и читал устаревший снапшот;
-  `InterfaceError` на откате гонял инструкцию второй раз. Теперь неудача отката закрывает сессию,
-  ответ возвращается прочитанным, ошибка самой инструкции не маскируется.
+- A failed ROLLBACK no longer destroys what was read and no longer leaves the transaction open. The rollback stood in the statement block's `finally`, and its exception was caught by the outer handler: successfully read rows were thrown away as `QueryFailedError`, `close()` was not called, the session stayed "idle in transaction" — the next `BEGIN` went on top of the old transaction and read a stale snapshot; an `InterfaceError` on the rollback ran the statement a second time. Now a failed rollback closes the session, the answer is returned as read, and the error of the statement itself is not masked.
 
-- JSON с BOM читается как JSON во всех трёх читателях настроек. PowerShell и половина редакторов
-  Windows пишут UTF-8 с меткой порядка байт; `json.loads` отказывал на таком файле — регистрация
-  `--client cursor` говорила «not plain JSON», `export vscode-pgsql` отказывался, импорт DBeaver не
-  читал workspace, — хотя файл был валиден. Теперь `clients._read_json`, `exports.read_settings` и
-  `imports.read_dbeaver` читают с `utf-8-sig`; UTF-16, как и прежде, оставляют как есть.
+- JSON with a BOM is read as JSON by all three settings readers. PowerShell and half of the Windows editors write UTF-8 with a byte order mark; `json.loads` refused such a file — `--client cursor` registration said "not plain JSON", `export vscode-pgsql` refused, the DBeaver import could not read the workspace — although the file was valid. Now `clients._read_json`, `exports.read_settings` and `imports.read_dbeaver` read with `utf-8-sig`; UTF-16 is left as it was.
 
-- `import dbeaver` понимает голый IPv6-адрес в поле host. DBeaver хранит его без скобок (скобки —
-  дело URL), а разбор адресной строки делил по последнему двоеточию: `::1` становился хостом с
-  лишним двоеточием и портом 1, и подключение молча регистрировалось в таком виде. Несколько
-  двоеточий без скобок — теперь адрес целиком с портом по умолчанию; порт за IPv6-хостом стоит
-  только в скобках, как в URL.
+- `import dbeaver` understands a bare IPv6 address in the host field. DBeaver stores it without brackets (brackets are the URL's business), and the address-line parser split on the last colon: `::1` became a host with an extra colon and port 1, and the connection was silently registered that way. Several colons without brackets are now the address as a whole with the default port; a port behind an IPv6 host stands only in brackets, as in a URL.
 
-- Три мелочи устойчивости install.py. `--check` не падает трейсбеком на ответе сервера без
-  `content[0].text` или без `protocolVersion`: такой ответ не может сказать, что сервер поднялся, и
-  заканчивается сообщением «сервер ответил не так, как ожидалось», как и отсутствие ответа.
-  Команды, печатаемые для копирования (`--client`, подсказки import/export), экранируют пробелы
-  путей (`shell_word`): интерпретатор из `C:\Program Files\...` или чекаут под папкой с пробелом
-  больше не даёт команду, которая тут же ломается при вставке. `password --move` различает «файл
-  паролей существует, но libpq игнорирует его из-за прав» (предлагает `chmod 600` и повтор) и
-  «строки для логина нет» — раньше оба случая говорили «переносить нечего», отправляя искать
-  строку, которая лежит прямо в файле.
+- Three small install.py robustness fixes. `--check` no longer dies with a traceback on a server answer without `content[0].text` or without `protocolVersion`: such an answer cannot say the server started and ends with the message "the server answered unexpectedly", as no answer does. The commands printed for copying (`--client`, the import/export hints) escape spaces in paths (`shell_word`): an interpreter from `C:\Program Files\...` or a checkout under a folder with a space no longer yields a command that breaks the moment it is pasted. `password --move` tells apart "the password file exists but libpq ignores it because of its permissions" (suggests `chmod 600` and a retry) and "there is no line for the login" — both used to say "nothing to move", sending one to look for a line lying right in the file.
 
-- Записанный пароль попадает туда, где он выигрывает. libpq берёт первую подходящую строку
-  файла паролей, `*` в поле включён, а `merged()` дописывал новые строки в конец и заменял строку
-  того же логина на её месте: строка-шаблон `*:*:*:*` из старого файла пользователя продолжала
-  выигрывать, и «written N» обещало пароли, которых psql не увидит; то же правило поиска — в
-  хранилище ОС, где `put()` писал те же строки. Теперь записанная строка встаёт перед первой
-  строкой, которая её перекрыла бы, строка того же логина меняется на месте, лишь пока место
-  выигрывает, а порядок остальных строк файла не меняется. Правило матчинга (литерал или `*` по
-  полю) вынесено в один предикат для чтения и записи.
+- A stored password lands where it wins. libpq takes the first matching line of the password file, a `*` in a field is included, and `merged()` appended new lines at the end and replaced the same login's line in its place: a `*:*:*:*` wildcard line from the user's old file kept winning, and "written N" promised passwords psql would never see; the same search rule was in the OS store, where `put()` wrote the same lines. Now the written line stands before the first line that would have beaten it, the same login's line is replaced in place only while the place wins, and the order of the file's other lines does not change. The matching rule (a literal or `*` per field) is factored into one predicate for reading and writing.
 
-- `export dbeaver` не заменяет свой файл, который не читается как JSON. `data-sources-pg-mcp.json` —
-  собственный файл выгрузки в workspace DBeaver — при битом содержимом молча перезаписывался свежим
-  объектом только с нашими подключениями: датированная копия старого оставалась, но что в нём было,
-  уходило из работы без единого слова. Теперь отказ с путём к файлу — как у настроек редактора:
-  непонятое не перезаписывают, файл правят или убирают руками.
+- `export dbeaver` does not replace its own file when it does not read as JSON. `data-sources-pg-mcp.json` — the export's own file in the DBeaver workspace — was silently overwritten with a fresh object holding only our connections when its content was broken: the dated copy of the old one stayed, but whatever it held left the working set without a word. Now it is a refusal naming the file — as with editor settings: what cannot be understood is not overwritten, the file is fixed or removed by hand.
 
-- `export --write --pgpass` пишет пароли и когда самому инструменту писать нечего. Повторный
-  `export pg-service --write --pgpass` — все секции уже в файле, экспорт без своих файлов —
-  выходил из команды до ветки `--pgpass`: exit 0, ни строки в `~/.pgpass`, ни слова о
-  проигнорированном флаге. Теперь пароли пишутся и при пустом экспорте; предпросмотр без `--write`
-  их по-прежнему не пишет.
+- `export --write --pgpass` writes passwords also when there is nothing to write to the tool itself. A repeated `export pg-service --write --pgpass` — every section already in the file, the export without files of its own — left the command before the `--pgpass` branch: exit 0, not a line in `~/.pgpass`, not a word about the ignored flag. Now passwords are written on an empty export too; the preview without `--write` still writes none.
 
-- Общие опции, данные до подкоманды, больше не заменяются умолчаниями самой подкоманды. Подпарсер
-  `import` разбирает аргументы в собственный namespace и копирует его поверх общего — умолчания
-  включены, — поэтому `python3 install.py --client qwen import dbeaver --write` молча регистрировал
-  вход в GigaCode, а не в Qwen Code, `--profile analyst` до подкоманды терял профиль, `--print` не
-  показывал вход, и то же `--lang` до `export` и `password` сбрасывалось (на сам язык команды это не
-  влияло: его до сборки справки читает ранний парсер, но атрибут расходился с ним). Теперь у опций
-  подпарсеров нет умолчаний своих (`argparse.SUPPRESS` держит неиспользованный ключ вне namespace
-  подпарсера): опция до подкоманды действует, та же опция после подкоманды побеждает как более
-  близкая, а без опций вовсе остаются умолчания командной строки — `gigacode`, профиль по
-  умолчанию, без печати.
+- Options given before the subcommand are no longer replaced by the subcommand's own defaults. The `import` subparser parsed arguments into its own namespace and copied it over the common one — defaults included — so `python3 install.py --client qwen import dbeaver --write` silently registered the entry in GigaCode rather than Qwen Code, `--profile analyst` before the subcommand lost the profile, `--print` did not show the entry, and the same `--lang` before `export` and `password` was reset (the command's own language was unaffected: an early parser reads it before the help is built, but the attribute disagreed with it). Now the subparsers' options carry no defaults of their own (`argparse.SUPPRESS` keeps an unused key out of the subparser's namespace): an option before the subcommand works, the same option after the subcommand wins as the nearer one, and with no options at all the command-line defaults remain — `gigacode`, the default profile, no printing.
 
 ## 0.15.0 — 2026-12-09
 
-- `user_files.stage()` убирает ждущий файл, оставленный убитой командой. Между `stage()` и `place()` команду мог убить
-  SIGKILL: ни `place()`, ни `discard()` после этого не выполнялись, и `<имя>.pg-explorer-mcp-new-<xxx>.tmp` оставался
-  рядом с файлом пользователя навсегда — с правами 0600, но с новым текстом реестра или паролем внутри. Теперь, когда
-  пишущая команда готовит новый текст для того же файла, `stage()` осматривает его папку и убирает ждущие файлы этого
-  же файла старше часа (`LEFTOVER_AGE_S` — то же правило, что `tests/docker_container.py` применяет к контейнерам
-  аварийного прогона): более свежие могут принадлежать команде, которая идёт прямо сейчас (3.9 рядом с 3.14), и не
-  трогаются. Узнаёт их только по шаблону имени ждущего файла именно этого файла: чужой `.tmp`, датированная копия, файл
-  с почти таким именем и ждущий файл другого файла остаются, как и сам файл. Не удалось убрать — не повод останавливать
-  команду. Путь stage/place прежний.
+- `user_files.stage()` removes the waiting file a killed command left behind. Between `stage()` and `place()` the command could be killed by SIGKILL: neither `place()` nor `discard()` ran afterwards, and `<name>.pg-explorer-mcp-new-<xxx>.tmp` stayed beside the user's file forever — with 0600 permissions, but with the new registry text or a password inside. Now, when a writing command prepares new text for the same file, `stage()` looks through its folder and removes that file's waiting files older than an hour (`LEFTOVER_AGE_S` — the same rule `tests/docker_container.py` applies to the containers of a crashed run): fresher ones may belong to a command running right now (3.9 beside 3.14) and are left alone. It recognizes them only by the waiting-file name pattern of that very file: someone else's `.tmp`, a dated copy, a file with a nearly equal name and another file's waiting file stay, as does the file itself. Failing to remove one is no reason to stop the command. The stage/place path is as before.
 
-- Сообщение ровно в 8 388 608 байт (`MAX_MESSAGE_BYTES`) принимается. Транспорт читает строку до лимита и ещё одного
-  байта и передаёт её вместе с переводом строки, а `handle_line` считал лимит по длине этой строки: сообщение ровно в
-  лимит приходило байтом длиннее и отвергалось «Parse error: the message exceeds 8388608 bytes», хотя лимит — на
-  сообщение, а не на кадр. Теперь перевод строки, которым заканчивается строка, не считается: ровно лимит проходит,
-  на байт больше — тот же parse error, что и раньше. Память как была: строка сверх лимита никогда не читается целиком,
-  каждая читка — не больше лимита и одного байта, и сообщение ровно в лимит с переводом строки умещается в неё. В кадре
-  с CRLF `\r` остаётся байтом сообщения: ровно лимит с `\r\n` отказывается, лимит−1 — проходит (прежде отказывалось).
+- A message of exactly 8,388,608 bytes (`MAX_MESSAGE_BYTES`) is accepted. The transport reads a line up to the limit plus one more byte and passes it with the newline, and `handle_line` counted the limit by that line's length: a message of exactly the limit arrived one byte over and was refused with "Parse error: the message exceeds 8388608 bytes", although the limit is on the message, not the frame. Now the newline that ends the line is not counted: exactly the limit passes, one byte more is the same parse error as before. Memory is as it was: a line over the limit is never read whole, every read is at most the limit and one byte, and a message of exactly the limit with its newline fits into that. In a CRLF frame the `\r` stays a byte of the message: exactly the limit with `\r\n` is refused, limit−1 passes (it used to be refused).
 
-- `status` предупреждает, когда журнал запросов читают и другие пользователи. Новый файл журнал создаёт с правами 0600
-  (ADR 0005), а файл, существовавший до этого, сохранял свои права — 0644 оставался 0644 — и получал те же литералы SQL,
-  и `status` об этом молчал. Теперь на POSIX, когда файл по названному пути — обычный файл с правами на чтение для
-  группы или остальных, `status` и `stand_status` добавляют к предупреждениям «the query log <path> is readable by
-  other users: chmod 600 <path>» (по-русски: «журнал запросов <path> могут читать и другие пользователи: chmod 600
-  <path>»). Права смотрятся в момент вызова — так предупреждение видно уже в первом `status` (его вызывает и
-  `install.py --check`) и исчезает после `chmod 600` без перезапуска. Ничего на файле сервер не делает. Файла нет —
-  предупреждать не о чем, ссылка на его месте — уже названная проблема, на Windows битов прав нет. Путь записи прежний.
-  Текст — в `texts/sql.py` с остальными ключами `querylog`; в обоих README — фраза в разделе журнала и строка в таблице
-  диагностики.
+- `status` warns when the query log is readable by other users. A new log file is created with 0600 (ADR 0005), but a file that existed before kept its permissions — 0644 stayed 0644 — and received the same SQL literals, and `status` said nothing. Now on POSIX, when the file at the named path is a regular file readable by group or others, `status` and `stand_status` add to their warnings "the query log <path> is readable by other users: chmod 600 <path>". The permissions are read at call time — so the warning is visible in the very first `status` (also called by `install.py --check`) and disappears after `chmod 600` without a restart. The server touches nothing on the file. No file — nothing to warn about; a symlink in its place is the already-reported problem; Windows has no permission bits. The write path is as before. The text lives in `texts/sql.py` with the other `querylog` keys; both READMEs carry the phrase in the log section and a row in the diagnostics table.
 
-- `export dbeaver`: подключение типа URL для стенда с несколькими хостами не на 5432 — и ни один хост не теряется
-  ни в одной версии DBeaver. Один порт 5432 у всех хостов (или хост один) — поля `host: h1,h2` и `port: 5432`;
-  другой общий порт или порт у каждого хоста — `configurationType: URL` («Connect by: URL» в диалоге DBeaver)
-  с URL, где каждый хост стоит со своим портом: DBeaver берёт этот URL как написан. Экспорт писал `h1:6544,h2`
-  с портом 6544 — форма, по которой DBeaver до 26.2.5 собирал `jdbc:postgresql://h1:6544,h2:6544/db`; с 26.2.5
-  `PostgreDataSourceProvider.getConnectionURL` заключает каждый хост с двоеточием в скобки как IPv6-адрес и
-  подставляет порт каждому: выходит `jdbc:postgresql://[h1:6544]:6544,h2:6544/db`, pgjdbc не разрешает
-  `[h1:6544]`, и с остальными хостами внизу DBeaver не подключается, хотя первый поднят (проверено на выпущенном
-  pgjdbc 42.7.14). Голые хосты с общим портом (`h1,h2` и 6544) верны только с 26.2.5: до неё порт поля получает
-  последний хост, а остальные берут 5432 драйвера. Поля верны в обоих поколениях лишь для одного хоста и для
-  нескольких на 5432; остальное идёт URL, который DBeaver читает одинаково с 22.x (исходники 22.3.5–26.3.0).
-  Импорт читает обе формы со всеми хостами, базой, пользователем и TLS.
+- `export dbeaver`: a URL-type connection for a stand with several hosts not on 5432 — and no host is lost in any DBeaver version. One port 5432 for every host (or a single host) — fields `host: h1,h2` and `port: 5432`; another shared port or a port per host — `configurationType: URL` ("Connect by: URL" in the DBeaver dialog) with a URL where every host stands with its own port: DBeaver takes that URL as written. The export wrote `h1:6544,h2` with port 6544 — the form by which DBeaver before 26.2.5 built `jdbc:postgresql://h1:6544,h2:6544/db`; from 26.2.5 `PostgreDataSourceProvider.getConnectionURL` brackets every host containing a colon as an IPv6 address and substitutes the port for each: the result is `jdbc:postgresql://[h1:6544]:6544,h2:6544/db`, pgjdbc does not resolve `[h1:6544]`, and with the other hosts below DBeaver does not connect although the first one is up (verified on the released pgjdbc 42.7.14). Bare hosts with a shared port (`h1,h2` and 6544) are correct only from 26.2.5: before it the last host got the field's port and the others took the driver's 5432. The fields are correct in both generations only for one host and for several on 5432; everything else goes as a URL, which DBeaver reads the same way from 22.x on (sources 22.3.5–26.3.0). The import reads both forms with all hosts, database, user and TLS.
 
-- `import pg-service` пропускает секции, которые реестр уже читает, и называет в предпросмотре файл, из которого
-  читает. Документированная команда `install.py import pg-service ~/.pg_service.conf --write` на файле, который
-  реестр читает сам, копировала каждое подключение под другим именем: секция с учёткой на схему `[dev7.orders.hr]`
-  с `user=hr_reader` попадала в stands.conf ещё и как `[dev7.demo.hr_reader]` рядом с оригиналом — «stands: 1,
-  connections in the registry: 2», удвоенные подключения в экспорте и ни слова в предпросмотре, тогда как
-  `export pg-service` про это говорил. Теперь такая секция остаётся где лежит («in the registry already: it reads
-  this section from …»), в реестр переносятся только новые; копии экспорта и обычные сервисы psql, как и прежде,
-  переносятся.
+- `import pg-service` skips the sections the registry already reads and names in the preview the file it reads from. The documented command `install.py import pg-service ~/.pg_service.conf --write` on a file the registry reads itself copied every connection under another name: a section with a per-schema account `[dev7.orders.hr]` with `user=hr_reader` landed in stands.conf also as `[dev7.demo.hr_reader]` beside the original — "stands: 1, connections in the registry: 2", doubled connections in exports and not a word in the preview, while `export pg-service` spoke of it. Now such a section stays where it lies ("in the registry already: it reads this section from …"); only new ones move into the registry; export copies and ordinary psql services move as before.
 
-- Демо: третья команда блока «Попробовать на демо-базе» в обоих README получает `--client qwen`, а
-  `scripts/demo.py` печатает команду пароля и команду регистрации с клиентом. Команда
-  `PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --profile analyst` не называла клиента:
-  install.py по умолчанию регистрирует сервер в GigaCode CLI и создаёт `~/.gigacode` на машине, где его нет, —
-  а быстрый старт регистрировал `--client qwen`, и агент в Qwen Code профиля analyst не получал. `demo.py`
-  печатал строку для `~/.pgpass` с паролем открытым текстом и ту же команду без `--client` — против README и
-  ADR 0012. Теперь он печатает `install.py password --host … --database … --user …` (с `--port`, когда порт не
-  5432) и регистрацию с `--client qwen`; `tests/test_readme.py` держит команды обоих README равными тому, что
-  печатает `demo.py`.
+- Demo: the third command of the "Try it on the demo database" block in both READMEs gets `--client qwen`, and `scripts/demo.py` prints the password command and the registration command with the client. The command `PGDATABASE=pg_mcp_demo PGUSER=mcp_demo_agent python3 install.py --profile analyst` named no client: install.py registers the server in GigaCode CLI by default and creates `~/.gigacode` on a machine that has none — while the quick start registered `--client qwen`, and the analyst-profile agent in Qwen Code got nothing. `demo.py` printed a `~/.pgpass` line with the password in clear text and the same command without `--client` — against the README and ADR 0012. Now it prints `install.py password --host … --database … --user …` (with `--port` when the port is not 5432) and a registration with `--client qwen`; `tests/test_readme.py` keeps both READMEs' commands equal to what `demo.py` prints.
 
-- `import dbeaver` декодирует базу из URL так, как её декодирует pgjdbc, и переносит `user`, `sslmode` и
-  `sslrootcert` из параметров URL. База импортировалась как написано (`a%20b`, `a+b`, `a%2Bb`), тогда как драйвер
-  подключается к «a b», «a b» и «a+b» (проверено на pgjdbc 42.7.14); параметры URL терялись — подключение по URL
-  с `?user=hr_reader` попадало в реестр с пользователем поля или сохранённого логина (для подключения по URL это
-  «postgres»), а его `sslmode` и `sslrootcert` не доходили до секции. Дурной %-escape, из-за которого драйвер
-  отвергает URL, остаётся как написан. Драйвер ставит URL выше свойств, которые передаёт DBeaver, — так же и
-  импорт.
+- `import dbeaver` decodes the database from the URL the way pgjdbc does, and carries `user`, `sslmode` and `sslrootcert` over from the URL's parameters. The database was imported as written (`a%20b`, `a+b`, `a%2Bb`), while the driver connects to "a b", "a b" and "a+b" (verified on pgjdbc 42.7.14); URL parameters were lost — a URL connection with `?user=hr_reader` entered the registry with the field's user or the saved login (for a URL connection that is "postgres"), and its `sslmode` and `sslrootcert` never reached the section. A bad %-escape, for which the driver rejects the URL, stays as written. The driver puts the URL above the properties DBeaver passes — and so does the import.
 
-- `import dbeaver` переносит TLS подключения — `sslmode` и `sslrootcert` из SSL-обработчика DBeaver
-  (`handlers.postgre_ssl`: `sslMode`, `ssl.ca.cert`, до диалога хранилища доверия — `rootCert`), из свойств
-  драйвера (`configuration.properties`: `ssl`, `sslmode`, `sslrootcert`) и из URL, — а подключение с клиентским
-  сертификатом или ключом (`ssl.client.cert`, `ssl.client.key`, раньше `clientCert`, `clientKey`) пропускает
-  с причиной в предпросмотре, как SSH-туннель. Раньше настройки TLS терялись молча: подключение, которое в
-  DBeaver проверяло сертификат сервера (verify-full с сертификатом ЦС), попадало в реестр с `sslmode=prefer`
-  libpq по умолчанию — без проверки сертификата сервера; подключение по клиентскому сертификату оказывалось в
-  реестре без него и не могло подключиться. Теперь такие подключения переносятся со своим TLS или пропускаются
-  с причиной вместо молчаливого ослабления. Включённый обработчик без режима — для драйвера `ssl=true`, проверка
-  сертификата (verify-full): реестр говорит то же.
+- `import dbeaver` carries TLS connections over — `sslmode` and `sslrootcert` from DBeaver's SSL handler (`handlers.postgre_ssl`: `sslMode`, `ssl.ca.cert`, before the trust-store dialog — `rootCert`), from the driver properties (`configuration.properties`: `ssl`, `sslmode`, `sslrootcert`) and from the URL — and skips a connection with a client certificate or key (`ssl.client.cert`, `ssl.client.key`, formerly `clientCert`, `clientKey`) with the reason in the preview, like an SSH tunnel. TLS settings used to be lost silently: a connection that verified the server certificate in DBeaver (verify-full with a CA) entered the registry with libpq's default `sslmode=prefer` — without server-certificate verification; a client-certificate connection found itself in the registry without it and could not connect. Now such connections move with their TLS or are skipped with a reason instead of a silent weakening. An enabled handler without a mode means `ssl=true` for the driver with certificate verification (verify-full): the registry says the same.
 
-- `protocol._encode` тотален на выходном шве: ответ, который json не может закодировать, больше не убивает сервер.
-  Запрос с `id`, вложенным на 991–992 уровня (`{"jsonrpc":"2.0","id":[[[…]]],"method":"ping"}`), проходит
-  `json.loads` на Python 3.9/3.10, а `json.dumps` его эха в `_encode` поднимал RecursionError вне `try` в
-  `handle_line`: в настоящем процессе (`python -I run.py`) — трейсбек, код выхода 1 и ни одного ответа на всё, что
-  шло после; тот же выход был у эха `data.requested` и у пакета с таким `id`. Прежний тест брал глубину 1 000 000, за
-  пределом декодера, и окна между двумя пределами не касался. Теперь `_encode` пишет с `allow_nan=False` и на
-  RecursionError, TypeError и ValueError отвечает одной плоской строкой (Internal error: the reply cannot be encoded,
-  -32603, `id: null`) для всех трёх путей — id, пакет и requested; `id`, который не конечное число (`1e400` по проводу
-  — бесконечный float, прежде отвечавший `{"id":Infinity}`), отвергается на входе с -32600 Invalid request. Глубины в
-  тестах не пишутся числом: пределы свои у каждого Python и каждой платформы (около 990 на 3.9; на 3.14 — от 58 000
-  и выше, смотря по стеку) и зависят от кадров на стеке, поэтому тесты спрашивают их у самого сервера — через
-  `handle_line`, через `main()` и в настоящем процессе.
+- `protocol._encode` is total on the output seam: a reply json cannot encode no longer kills the server. A request with an `id` nested 991–992 levels deep (`{"jsonrpc":"2.0","id":[[[…]]],"method":"ping"}`) passes `json.loads` on Python 3.9/3.10, and `json.dumps` of its echo in `_encode` raised RecursionError outside the `try` in `handle_line`: in a real process (`python -I run.py`) — a traceback, exit code 1, and not one answer to everything that followed; the same end took the echo of `data.requested` and a batch with such an `id`. The former test took depth 1,000,000, past the decoder's limit, and never touched the window between the two limits. Now `_encode` writes with `allow_nan=False` and on RecursionError, TypeError and ValueError answers with one flat line (Internal error: the reply cannot be encoded, -32603, `id: null`) for all three paths — id, batch and requested; an `id` that is not a finite number (`1e400` over the wire — an infinite float, formerly answered as `{"id":Infinity}`) is rejected on input with -32600 Invalid request. Depths in tests are never written as a number: each Python and each platform has its own limits (about 990 on 3.9; on 3.14 from 58,000 upwards, depending on the stack) and they depend on the frames already on it, so the tests ask the server itself for them — through `handle_line`, through `main()` and in a real process.
 
-- Журнал запросов не подменяет исход вызова (ADR 0005): `QueryLog.write` нарушал обещание «Never raises on a tool's
-  behalf» тремя способами. Одиночный суррогат в аргументе (одна половина пары, как посылает клиент, который её
-  разделил) не кодировался в UTF-8, и вызов инструмента с включённым журналом отвечал -32603 вместо своего результата.
-  Короткий `os.write` не замечался: на RAM-диске на 2 МБ из 7 000 208 байт записалось 3 595 без исключения, в файле
-  осталась половина строки, приклеенная к следующей, а `status` говорил, что всё хорошо. Аргумент `1e400` записывался
-  как `Infinity` — не JSON. Теперь строка кодируется с `backslashreplace` (суррогат остаётся своим эскейпом),
-  `os.write` пишется в цикле по возвращённому числу байт, не конечные числа заменяются своим текстом,
-  `allow_nan=False`; аргумент глубже, чем идёт кодировщик json, оставляет строку ненаписанной с причиной в `status`.
-  И со своей стороны `Tool._log` обёрнут: ошибка самого журнала никогда не подменяет ответ инструмента.
-  ADR 0005: «одной записью обычно, остаток — после короткой».
+- The query log no longer supersedes a call's outcome (ADR 0005): `QueryLog.write` broke the promise "Never raises on a tool's behalf" in three ways. A lone surrogate in an argument (one half of a pair, as a client that split it sends) did not encode into UTF-8, and a tool call with the log on answered -32603 instead of its result. A short `os.write` went unnoticed: on a RAM disk, of 7,000,208 bytes 3,595 were written without an exception, half a line stayed in the file glued to the next, and `status` said all was well. An argument of `1e400` was written as `Infinity` — not JSON. Now the line is encoded with `backslashreplace` (a surrogate stays as its escape), `os.write` loops over the byte count it returns, non-finite numbers are replaced with their text, `allow_nan=False`; an argument deeper than the json encoder goes leaves the line unwritten with the reason in `status`. And on its side `Tool._log` is wrapped: an error of the log itself never supersedes the tool's answer. ADR 0005: "one record usually, the rest after a short one".
 
-- Одиночный суррогат — отказом или объяснением, а не INTERNAL_ERROR, и сессия не в шаге с сервером закрывается.
-  Суррогат в SQL (`SELECT '\ud800'`) или байт, не являющийся UTF-8, в PGUSER/PGDATABASE (так `os.environ` держит
-  0xFF) доходил до pg8000 и падал там `UnicodeEncodeError` — ValueError, который не ловился ни в `_open`, ни в
-  `_transact`: INTERNAL_ERROR с трейсбеком, а в журнале запросов вызов «failed» — ошибка сервера. Хуже: после такого
-  вызова сессия оставалась не в шаге с сервером (с параметром драйвер успевает отправить Parse и Describe до того,
-  как падает на значении) — на настоящем PostgreSQL 16 каждый следующий `run_select` отвечал «(0 rows)» без строк и
-  колонок, до пересоединения. Теперь `check_read_only` отказывает суррогат словом (исход «refused»), `_open` объясняет
-  его текстом с именем переменной (`host_down=False`), в `_transact` он — `QueryFailedError` (исход «error») с
-  закрытием сессии: следующий вызов открывает новую. ADR 0002, пункт 7.
+- A lone surrogate — as a refusal or an explanation, not INTERNAL_ERROR, and a session out of step with the server is closed. A surrogate in SQL (`SELECT '\ud800'`) or a byte that is not UTF-8 in PGUSER/PGDATABASE (that is how `os.environ` holds 0xFF) reached pg8000 and died there with `UnicodeEncodeError` — a ValueError caught neither in `_open` nor in `_transact`: INTERNAL_ERROR with a traceback, and "failed" — a server error — in the query log. Worse: after such a call the session stayed out of step with the server (with a parameter the driver sends Parse and Describe before it fails on the value) — on a real PostgreSQL 16 every following `run_select` answered "(0 rows)" without rows or columns, until reconnect. Now `check_read_only` refuses a surrogate in words (outcome "refused"), `_open` explains it with a text naming the variable (`host_down=False`), in `_transact` it is a `QueryFailedError` (outcome "error") with the session closed: the next call opens a new one. ADR 0002, item 7.
 
-- `user_files.exclusive()` идёт без замка, когда система отказывается его держать, — как и обещано в docstring.
-  Обещание «Where no lock can be made the work goes on without one» держалось только для неудачного `os.open`: замок,
-  который открывается, а `flock` которого система не даёт (FIFO с именем `lock` — на macOS «Operation not supported»;
-  ENOLCK на NFS или SMB без lock-менеджера), выходил из пишущих команд `install.py` сырым OSError — трейсбек, хотя
-  файлы записать было можно. Теперь ошибка взятия замка, не означающая «другая команда его держит», значит «замка здесь
-  нет»: блок выполняется без него, `StillLockedError` остаётся только для истёкшего ожидания.
+- `user_files.exclusive()` goes without a lock when the system refuses to hold one — as its docstring promised. The promise "Where no lock can be made the work goes on without one" held only for a failed `os.open`: a lock that opens but whose `flock` the system denies (a FIFO named `lock` — "Operation not supported" on macOS; ENOLCK on NFS or SMB without a lock manager) escaped install.py's writing commands as a raw OSError — a traceback, although the files could be written. Now an error of taking the lock that does not mean "another command holds it" means "there is no lock here": the block runs without it, and `StillLockedError` remains only for a timed-out wait.
 
-- `PGSSLMODE=allow` называет обе причины, когда открытым текстом и по TLS войти не удалось. Первая попытка идёт
-  открытым текстом, вторая по TLS; когда первая падает по настоящей причине (28P01 — неверный пароль), а вторая
-  механически («Server refuses SSL»), снаружи поднималась только вторая: пользователь с неверным паролем на сервере без
-  SSL читал «проверьте PGSSLMODE и PGSSLROOTCERT» и ни слова о пароле. Теперь один `DatabaseUnavailableError` называет
-  обе, в порядке попыток (libpq печатает так же); одинаково упавшие способы — одной причиной; порядок и число попыток и
-  `host_down` прежние.
+- `PGSSLMODE=allow` names both reasons when neither plaintext nor TLS got in. The first attempt goes in plaintext, the second over TLS; when the first fails for the real reason (28P01 — wrong password) and the second mechanically ("Server refuses SSL"), only the second surfaced: a user with a wrong password on a server without SSL read "check PGSSLMODE and PGSSLROOTCERT" and not a word about the password. Now one `DatabaseUnavailableError` names both, in attempt order (libpq prints the same way); identically failed methods — one reason; the order and number of attempts and `host_down` are as before.
 
-- Разработка: тест TLS выписывает своему центру сертификации идентификаторы ключей (`subjectKeyIdentifier`,
-  `authorityKeyIdentifier`) — OpenSSL 3.5 в Python 3.14 отклоняет центр без них, а LibreSSL из Command Line Tools
-  macOS не добавляет их сам; на Python 3.14 тест `verify-ca` падал локально при зелёном CI.
+- Development: the TLS test writes key identifiers for its certificate authority (`subjectKeyIdentifier`, `authorityKeyIdentifier`) — OpenSSL 3.5 in Python 3.14 rejects an authority without them, and the LibreSSL of the macOS Command Line Tools does not add them itself; on Python 3.14 the `verify-ca` test failed locally while CI was green.
 
-- Уточнение к выпуску 0.14.0: восемь Dependabot-алертов по `uv.lock` закрыты с причиной `tolerable_risk`
-  («риск приемлем»: dev-зависимости, исправления требуют Python 3.10+), а не `no_fix_planned`, как сказано в
-  заметках выпуска, — у API GitHub такого значения нет; комментарий каждого алерта ссылается на ADR 0013.
+- A correction to the 0.14.0 release: the eight Dependabot alerts on `uv.lock` were closed as `tolerable_risk` ("dev-only dependencies, fixes need Python 3.10+"), not as `no_fix_planned` as the release notes said — the GitHub API has no such value; each alert's comment links ADR 0013.
 
-- `stands.Pool`: запись соединения сама владеет своими пользователями. «Кто пользуется соединением» было размазано
-  по трём структурам (`_open`, `_users`, `_held`) и пяти методам, каждый со своим «users.pop + is_alive»; теперь
-  `_open: OrderedDict[str, Entry]` и `_held: list[Entry]`, где `Entry(database, users)` один раз отвечает `in_use()`,
-  жив ли ещё кто-то на соединении, а `_retire()` — закрыть сейчас или держать до последнего пользователя — зовут и
-  `_pooled` (секция изменилась), и `trim()` (сверх предела). Пользователем регистрировался только поток стенда, и
-  «соединение не закрывается под потоком, который им пользуется» держалось лишь для стендов: `trim()` закрывал
-  собственное соединение вызывающего потока, а в гонке — поток стенда, ещё строивший свой `Database` вне лока
-  (медленное хранилище паролей) после смены секции, под вторым локом сравнивал соединение вызывающего потока (уже
-  новой секции) со своей прежней секцией и закрывал его под выполнявшимся выражением: «network error» и повторная
-  попытка в `Database.query`, а соединение прежней секции вставало в пул под именем. Теперь `database()`
-  регистрирует текущий поток всегда; вызывающий поток, держащий одно соединение за раз, говорит `done()` о
-  предыдущем, беря следующее, и `stand_tools._fresh` зовёт `pool.done()` в `finally` — как `_ask_stands` для потока
-  стенда; секция читается под обоими локами `database()`, так что опоздавший поток берёт соединение секции, какой
-  реестр держит её теперь, и ничего не закрывает. Публичный интерфейс `Pool` прежний; ответы, журнал запросов, исходы
-  и арифметика дедлайнов (ADR 0006) не меняются. Тесты `TestPool`, `TestCall`, `TestLateStand`, `TestSilentHost`,
-  `TestManyStands`, `TestParallelStands` — без правки; добавлены два: смена секции, пока поток стенда строит свой
-  `Database`, не закрывает соединение вызывающего потока (на прежнем коде — красный), и `trim()` сверх предела
-  откладывает соединение вызывающего потока, а не закрывает его.
+- `stands.Pool`: the write side of a connection owns its users. "Who uses a connection" was smeared over three structures (`_open`, `_users`, `_held`) and five methods, each with its own "users.pop + is_alive"; now `_open: OrderedDict[str, Entry]` and `_held: list[Entry]`, where `Entry(database, users)` answers `in_use()` once — whether anyone is still on the connection — and `_retire()` — close now or hold for the last user — is called by both `_pooled` (the section changed) and `trim()` (over the limit). Only the stand thread registered as a user, and "a connection is not closed under the thread using it" held for stands only: `trim()` closed the calling thread's own connection, and in a race — a stand thread still building its `Database` outside the lock (a slow password store) after a section change compared the calling thread's connection (already of the new section) with its old section under the second lock and closed it under the running statement: "network error" and a retry in `Database.query`, while the old section's connection took its place in the pool under the name. Now `database()` registers the current thread always; a calling thread holding one connection at a time says `done()` of the previous one when taking the next, and `stand_tools._fresh` calls `pool.done()` in a `finally` — as `_ask_stands` does for a stand thread; the section is read under both of `database()`'s locks, so a late thread takes the connection of the section the registry holds now and closes nothing. The public interface of `Pool` is unchanged; answers, the query log, outcomes and the deadline arithmetic (ADR 0006) do not change. The `TestPool`, `TestCall`, `TestLateStand`, `TestSilentHost`, `TestManyStands`, `TestParallelStands` tests run unedited; two were added: a section change while a stand thread builds its `Database` does not close the calling thread's connection (red on the old code), and `trim()` over the limit defers the calling thread's connection instead of closing it.
 
-- `testcontainers[postgres]` ушёл из dev-зависимостей: контейнер `postgres:16`, который интеграционные тесты
-  поднимают сами, и pgbouncer рядом с ним (`tests/test_pooler.py`) стартуют теперь через Docker CLI — небольшая
-  обёртка `tests/docker_container.py`: `docker run -d --rm --label pg-explorer-mcp.test=<id прогона>
-  -p 127.0.0.1::5432`, порт хоста из `docker port` (обе формы, IPv4 и IPv6), готовность — опрос `docker exec
-  <id> pg_isready -h 127.0.0.1 -U postgres` по TCP (по сокету образ отвечает ещё временный сервер своей
-  инициализации, до появления базы), `psql` — `docker exec -i … -f -` с файлом на stdin вместо tar-архива в
-  контейнер, остановка — `docker rm -f -v`, а контейнеры аварийного прошлого прогона убираются перед стартом — только
-  с меткой `pg-explorer-mcp.test` и только старше часа (`docker ps -a --filter label=… --format` с временем создания и
-  значением метки): более свежие принадлежат другой идущей сессии (тесты гоняют на 3.9 и 3.14 рядом) и не трогаются,
-  о них пишется одна строка в stderr с командой удалить их руками. Без `docker` на PATH или с демоном, который не отвечает,
-  — те же скипы с тем же reason; контейнер, который поднялся, но не стал готов за 300 с, — теперь ошибка прогона
-  с журналом контейнера, а не скип, красивший прогон зелёным без интеграционных тестов. `uv lock` разрешает
-  23 пакета вместо 33 в каждой ветке Python: ушли certifi, charset-normalizer, docker, idna, python-dotenv,
-  pywin32, requests, testcontainers, urllib3, wrapt, а с ними — предмет семи из восьми известных дыр ветки 3.9
-  (пять в urllib3, по одной в python-dotenv и requests); в ignore-листе `audit.yml` остаётся один ID, pytest
-  PYSEC-2026-1845. Семь из восьми закрытых Dependabot-алертов по `uv.lock` (№1, 3–8: requests, python-dotenv,
-  urllib3) потеряют предмет, когда выпуск принесёт этот lock в `main`: алерты читают ветку по умолчанию.
-  Имена и проверки интеграционных тестов, код сервера и джоба Windows (PostgreSQL 17 без Docker) не менялись;
-  `tests/test_docker_container.py` проверяет обёртку против фейкового CLI — 21 тест.
+- `testcontainers[postgres]` left the dev dependencies: the `postgres:16` container the integration tests start themselves, and pgbouncer beside it (`tests/test_pooler.py`), now start through the Docker CLI — a small wrapper, `tests/docker_container.py`: `docker run -d --rm --label pg-explorer-mcp.test=<run id> -p 127.0.0.1::5432`, the host port from `docker port` (both forms, IPv4 and IPv6), readiness by polling `docker exec <id> pg_isready -h 127.0.0.1 -U postgres` over TCP (over the socket the image's temporary init server answers before the database exists), `psql` by `docker exec -i … -f -` with the file on stdin instead of a tar archive into the container, stopping by `docker rm -f -v`, and the containers of a crashed previous run are removed before the start — only those labeled `pg-explorer-mcp.test` and only older than an hour (`docker ps -a --filter label=… --format` with the creation time and the label's value): fresher ones belong to another session in flight (the tests run on 3.9 and 3.14 side by side) and are left alone, with one stderr line saying how to remove them by hand. Without `docker` on PATH, or with a daemon that does not answer — the same skips with the same reason; a container that came up but was not ready within 300 s is now a run error with the container's logs, not a skip that painted the run green without the integration tests. `uv lock` resolves 23 packages instead of 33 in every Python branch: certifi, charset-normalizer, docker, idna, python-dotenv, pywin32, requests, testcontainers, urllib3 and wrapt are gone, and with them the subject of seven of the eight known holes of the 3.9 branch (five in urllib3, one each in python-dotenv and requests); one ID stays in `audit.yml`'s ignore list, pytest PYSEC-2026-1845. Seven of the eight closed Dependabot alerts on `uv.lock` (№1, 3–8: requests, python-dotenv, urllib3) lose their subject once a release brings this lock to `main`: alerts read the default branch. The names and checks of the integration tests, the server code and the Windows job (PostgreSQL 17 without Docker) did not change; `tests/test_docker_container.py` checks the wrapper against a fake CLI — 21 tests.
 
-- `stands.Pool.database()`: соединение, построенное из секции, которая изменилась пока его строили, больше не встаёт
-  под имя. Секция читается под первым замком, `Database(env)` строится вне замка (хранилище паролей может отвечать
-  медленно), под вторым замком `_pooled(name, env)` ищет соединение секции, какой реестр держит её теперь, и убирает
-  устаревшее. Сценарий, оставшийся от #170: секция меняется, пока поток строит `Database`, и никто больше не просит
-  соединение — под вторым замком нечего убирать, и поток ставил под имя СВОЁ соединение из прежней секции: запрос
-  стенда шёл туда, куда секция указывала раньше, а следующий вызов находил под именем устаревшее соединение. Тот же
-  исход — когда соединение было взято из пула под первым замком, а под вторым убрано как устаревшее: закрытое
-  соединение ставилось под имя снова. Теперь под вторым замком сделанное здесь соединение ставится под имя только
-  когда оно `configured_with` секцией, какой реестр держит её сейчас; иначе оно закрывается (сокета ещё нет, но
-  явно) и секция берётся заново — цикл ограничен `overdue()`, как и вход в `database()`; взятое из пула и убранное
-  под вторым замком не ставится снова. Оба сценария воспроизведены тестами событиями (поток внутри `Database()`,
-  тем временем `pool.refresh()`); на прежнем коде оба красные.
+- `stands.Pool.database()`: a connection built from a section that changed while it was being built no longer takes the name. The section is read under the first lock, `Database(env)` is built outside the lock (the password store may answer slowly), and under the second lock `_pooled(name, env)` looks for the section's connection as the registry holds it now and drops the stale one. The scenario left over from #170: the section changes while a thread builds `Database`, nobody else asks for the connection — under the second lock there is nothing to drop, and the thread put ITS connection of the old section under the name: a stand query went where the section used to point, and the next call found the stale connection under the name. The same outcome — when the connection was taken from the pool under the first lock and dropped as stale under the second: a closed connection was put under the name again. Now under the second lock a connection made here takes the name only when it is `configured_with` the section as the registry holds it now; otherwise it is closed (there is no socket yet, but explicitly) and the section is taken anew — the loop is bounded by `overdue()`, as the entry into `database()` is; one taken from the pool and dropped under the second lock is not put back. Both scenarios are reproduced by tests with events (a thread inside `Database()`, meanwhile `pool.refresh()`); on the old code both are red.
 
-- `stands.Pool.database()`: проигравший в гонке, где два потока каждый построили соединение стенда вне замка,
-  закрывает своё — раньше оно выбрасывалось молча, без `close()`. Сокета у него ещё нет, так что ничего не текло,
-  но «сделано здесь и не оставлено — закрывается» теперь одно правило для обеих причин: секция изменилась пока
-  строили, или другой поток поставил своё раньше. Инварианты в docstring `Pool` говорят об этом; тест — барьер
-  внутри `Database()`: оставленный пулом закрыт ноль раз, второй ровно один, оба потока получили одно соединение
-  (на прежнем коде — красный).
+- `stands.Pool.database()`: the loser of the race where two threads each built a stand connection outside the lock closes its own — it used to be dropped silently, without `close()`. It has no socket yet, so nothing leaked, but "made here and not kept — closed" is now one rule for both reasons: the section changed while building, or another thread put its own first. The invariants in `Pool`'s docstring say so; the test is a barrier inside `Database()`: the pool's keeper is closed zero times, the second exactly once, both threads got the one connection (red on the old code).
 
-- Внутри: восемь фактов о сервере (`install_dir`, `name`, `budget`, `profile`, `warnings`, `query_log`, `glossary`,
-  `saved`) идут в `status` и `stand_status` одним `@dataclass(frozen=True) class Server` вместо пяти сигнатур —
-  `build_tools`, `build_stand_tools`, их лямбды, `status` (10 параметров), `stand_status` (11), `status_frame` и
-  `status_tail`. Каждый брейдер собирает его один раз из своих именованных аргументов (публичные сигнатуры сборок
-  прежние), `status(db, server)` и `stand_status(pool, server, stand)` потеряли по восемь параметров; имена
-  инструментов, которые status называет (`Server.offered`), фиксируются при сборке, как tools/list, — условный
-  инструмент считается только когда он настроен, и строка профиля называет его и после того, как файл сохранённых
-  запросов опустел (ленивый пересчёт сбрасывал бы его: тест красный против такого). `glossary_and_queries_warnings(
-  glossary, saved)` стали `Server.catalog_warnings()`. Тексты `tools/list`, `status` и `stand_status` побайтно прежние
-  в обоих языках, трёх профилях, с глоссарием, сохранёнными запросами, предупреждениями и журналом и без, на стенде
-  с `stand` и без (сверено листингами до и после).
+- Internals: the eight facts about the server (`install_dir`, `name`, `budget`, `profile`, `warnings`, `query_log`, `glossary`, `saved`) travel into `status` and `stand_status` as one `@dataclass(frozen=True) class Server` instead of five signatures — `build_tools`, `build_stand_tools`, their lambdas, `status` (10 parameters), `stand_status` (11), `status_frame` and `status_tail`. Each builder makes it once from its keyword arguments (the builders' public signatures are unchanged), `status(db, server)` and `stand_status(pool, server, stand)` lost eight parameters each; the tool names status names (`Server.offered`) are fixed at build time, as tools/list — a conditional tool counts only when it is configured, and the profile line keeps naming it after the saved-queries file has emptied (a lazy recomputation would drop it: a test is red against that). `glossary_and_queries_warnings(glossary, saved)` became `Server.catalog_warnings()`. The texts of `tools/list`, `status` and `stand_status` are byte-for-byte as before in both languages, three profiles, with glossary, saved queries, warnings and log and without, on a stand with `stand` and without (verified by listings before and after).
 
-- `scripts/update_vendor.py` (98%) и `scripts/release.py` (100%) — под тестами без сети: `main()` у `update_vendor`
-  (dry-run с replaces/unchanged/new и ничего не пишет; removed, TODO и «matches its wheels»; «N problem(s)» и код 1
-  для колеса, чей файл не совпал с RECORD; отказ с причиной и код 1), настоящий `fetch` через фейковый `urlopen`,
-  отказы `unpack` (чужой файл в папке, колесо, пишущее мимо неё), член-каталог колеса, `update` без README; у
-  `release` — файл без версии, bump без «Не выпущено», `uv lock` под подменённым `subprocess.run` (провал после
-  записи и успех), README без версии, архив с версией в имени без манифеста расширения, `FAIL:` команд bump/check,
-  потоки без `reconfigure`. Порог CI (≥ 95%) скрипты по-прежнему не трогает; две строки-`continue` в
-  `update_vendor.py` исполняются, но CPython 3.9 не сообщает о них трассировщику.
+- `scripts/update_vendor.py` (98%) and `scripts/release.py` (100%) — under tests without a network: `update_vendor`'s `main()` (a dry run with replaces/unchanged/new writing nothing; removed, TODO and "matches its wheels"; "N problem(s)" and exit 1 for a wheel whose file did not match RECORD; a refusal with a reason and exit 1), a real `fetch` through a fake `urlopen`, `unpack` refusals (someone else's file in the folder, a wheel writing outside it), the wheel's member catalog, `update` without a README; for `release` — a file without a version, a bump without "Unreleased", `uv lock` under a substituted `subprocess.run` (a failure after the writes and a success), a README without the version, an archive with a version in the name without an extension manifest, `FAIL:` of the bump/check commands, streams without `reconfigure`. The CI threshold (≥ 95%) still ignores the scripts; two `continue` lines in `update_vendor.py` execute, but CPython 3.9 does not report them to the tracer.
 
-- Внутри: пять больших тестовых файлов разделены по швам, каждый тест перенесён построчно — имя, тело и assertions
-  те же; мультимножество id без пути к файлу до равно после (1573), текст каждого блока сверен с `origin/develop`.
-  `test_imports.py` (1030 → 397: стенд из имени соединения, план, предпросмотр, запись, адрес JDBC URL) сложился в
-  `test_imports_dbeaver.py` (158), `test_imports_datagrip.py` (295) и `test_imports_pg_service.py` (39), построители
-  файлов инструментов — в `tests/imports_helpers.py`; `test_exports.py` (778 → 143: реестр и несколько хостов) — в
-  `test_exports_{pg_service,dbeaver,datagrip,pgadmin,editors,write}.py` (138, 107, 83, 50, 126, 172), стенды — в
-  `tests/exports_helpers.py`, фикстура `home` — в `conftest.py`; `test_passwords.py` (887 → 347: Secret Service и
-  настоящий keyring) — в `test_passwords_{lines,store,status,keychain,dpapi}.py` (124, 151, 105, 183, 63), общие
-  `LOGIN` и `Locked` — в `tests/passwords_helpers.py`; `test_db.py` (951 → 413) — в
-  `test_db_{session,queries,glossary,roles,connection}.py` (116, 98, 83, 175, 116); `test_stands_db.py`
-  (919 → 248) — в `test_stands_db_{compare,many,pool}.py` (157, 195, 263). Фикстуры интеграционных тестов с их базой
-  живут в `tests/db_fixtures.py` и `tests/stands_db_fixtures.py`, и модуль привязывает нужные присваиванием
-  (`db = db_fixtures.db`), как `test_compare_schema.py` когда-то брал их у `test_stands.py`: в `conftest.py` имена
-  `tools` и `pool` заняты стендами без базы, а импорт фикстуры даёт F811 на каждом параметре-тёзке. `test_passwords.py`
-  остался под своим именем не случайно: джоба `password store (Linux keyring)` запускает `pytest tests/test_passwords.py`,
-  а ночной прогон берёт эту команду из `main`. Маркер `integration` на уровне модуля у каждого интеграционного файла;
-  интеграционные семейства и весь набор прогнаны на трёх random seed с Docker, время полного набора то же (около 49 с).
-  Код сервера не менялся.
+- Internals: five large test files split along their seams, every test moved line by line — name, body and assertions the same; the multiset of ids without the file path is equal before and after (1573), each block's text verified against `origin/develop`. `test_imports.py` (1030 → 397: the stand from a connection's name, plan, preview, writing, the JDBC URL address) folded into `test_imports_dbeaver.py` (158), `test_imports_datagrip.py` (295) and `test_imports_pg_service.py` (39), the tool-file builders into `tests/imports_helpers.py`; `test_exports.py` (778 → 143: the registry and several hosts) — into `test_exports_{pg_service,dbeaver,datagrip,pgadmin,editors,write}.py` (138, 107, 83, 50, 126, 172), the stands into `tests/exports_helpers.py`, the `home` fixture into `conftest.py`; `test_passwords.py` (887 → 347: Secret Service and the real keyring) — into `test_passwords_{lines,store,status,keychain,dpapi}.py` (124, 151, 105, 183, 63), the shared `LOGIN` and `Locked` into `tests/passwords_helpers.py`; `test_db.py` (951 → 413) — into `test_db_{session,queries,glossary,roles,connection}.py` (116, 98, 83, 175, 116); `test_stands_db.py` (919 → 248) — into `test_stands_db_{compare,many,pool}.py` (157, 195, 263). The integration tests' fixtures with their database live in `tests/db_fixtures.py` and `tests/stands_db_fixtures.py`, and a module binds the ones it needs by assignment (`db = db_fixtures.db`), as `test_compare_schema.py` once took them from `test_stands.py`: in `conftest.py` the names `tools` and `pool` are taken by the stands-without-database fixtures, and importing a fixture gives F811 on every same-named parameter. `test_passwords.py` kept its name on purpose: the `password store (Linux keyring)` job runs `pytest tests/test_passwords.py`, and the nightly run takes that command from `main`. The `integration` marker sits at module level in every integration file; the integration families and the whole suite ran on three random seeds with Docker, the full suite's time the same (about 49 s). The server code did not change.
 
-- Разработка: `scripts/agent_eval.py` под тестами на 86% (было 68%), `scripts/querylog_report.py` — на 100% (было
-  99%); `scripts/release.py` был покрыт целиком и раньше. Под тестами ветки, которым не нужны модель, клиент и база:
-  адрес эндпоинта, модели и контекст Ollama через вставной `urlopen`, чужой веб-сервис на порту, ответ клиента без
-  `result`, одна команда в своей папке со своей средой, вопрос без ответа в срок и с упавшим клиентом, вызовы вопроса
-  из журнала после его начала, отчёт об одном вопросе, предупреждение о маленьком контексте, регистрация `install.py`
-  против недоступной базы, копия для стендов убирается и при провале, конец `main` — таблица, счёт, коды выхода 0 и 1,
-  сводка повторов; отчёт `querylog_report.py` уходит и в поток без `reconfigure`. Эти тесты — в
-  `tests/test_agent_eval_run.py`, общие для двух файлов сценарии и строки журнала — в `tests/agent_eval_helpers.py`.
-  Непокрытым осталось то, чему нужны настоящие Qwen Code, Ollama или демо-база; порог CI скрипты не считает.
+- Development: `scripts/agent_eval.py` under tests at 86% (was 68%), `scripts/querylog_report.py` at 100% (was 99%); `scripts/release.py` was fully covered before. Under test are the branches that need no model, client or database: the Ollama endpoint address, models and context through an injected `urlopen`, someone else's web service on the port, a client answer without `result`, a single command in its own folder with its own environment, a question without an answer in time and with a fallen client, a question's calls from the log after its start, the report on one question, the small-context warning, `install.py` registration against an unreachable database, the stands copy removed on failure too, the end of `main` — the table, the count, exit codes 0 and 1, the repeat summary; the `querylog_report.py` report also goes to a stream without `reconfigure`. These tests live in `tests/test_agent_eval_run.py`, the scenarios and log lines shared by both files in `tests/agent_eval_helpers.py`. What needs real Qwen Code, Ollama or the demo database stays uncovered; the CI threshold ignores the scripts.
 
-- CONTRIBUTING: в раскладке `tests/` названы помощники области и фикстуры интеграционных тестов с тем, почему модуль
-  привязывает их присваиванием; сказано, что keyring-джоба запускает `tests/test_passwords.py` целиком, поэтому тест
-  настоящего keyring живёт под этим именем. Про запуск интеграционных тестов через Docker всё было верно.
+- CONTRIBUTING: the `tests/` layout names the area helpers and the integration fixtures with the reason a module binds them by assignment; it says the keyring job runs `tests/test_passwords.py` whole, which is why the real-keyring test lives under that name. What it said about running integration tests through Docker was correct.
 
 
-- Выпуск 0.15.0: сверка игнор-листа `audit.yml` по ADR 0013 — остаётся один ID, PYSEC-2026-1845 (pytest 8.4.2
-  для Python 3.9; исправление требует 3.10); семь других ушли вместе со своими пакетами, когда `testcontainers`
-  покинул dev-зависимости; открытых Dependabot-алертов нет.
+- Release 0.15.0: the `audit.yml` ignore list re-checked by ADR 0013 — one ID remains, PYSEC-2026-1845 (pytest 8.4.2 for Python 3.9; the fix needs 3.10); the other seven went with their packages when `testcontainers` left the dev dependencies; no open Dependabot alerts.
 
 ## 0.14.0 — 2026-12-08
 
-- `watched.WatchedCatalog`: глоссарий и сохранённые запросы — два экземпляра одного «наблюдаемого каталога», и
-  `from_env` (файл из `PG_EXPLORER_MCP_*_FILE`, иначе файлы вызывающего, иначе файл по умолчанию в папке
-  pg-explorer-mcp), `_read` (файлы через `WatchedFiles.texts`, секции через `parse_service_file`, предупреждения
-  по порядку чтения) и `refresh()` (подмена прочитанного после изменения на диске) записаны один раз в `watched.py`,
-  а `Glossary` и `SavedQueries` дают только `items()`, `read_section(name, options)` — запросы со своим `try/except`
-  для отказов сторожа — и три имени: переменную, файл по умолчанию и текст о нечитаемом файле. `parse_service_file`
-  переехал из `stands` в `watched`, где живут формат и чтение (иначе импорт замыкался бы в цикл); правило «описание
-  на языке сервера, иначе на другом» — `i18n.localized`, его зовут `Entry.text()` и `SavedQuery.text()`. Поля
-  `entries`, `queries`, `warnings`, `watched`, `paths` и подписи `from_env(env, files)` прежние, предупреждения
-  байт в байт; `default_file` исчез — имя файла по умолчанию называет класс (`FILE`), и тесты идут через
-  `from_env({})`. Реестр стендов остался при своём чтении: два файла, шаблоны, копии экспорта и `reread()`,
-  возвращающий новый реестр, — в базовый класс он ложился бы частными случаями.
+- `watched.WatchedCatalog`: the glossary and the saved queries are two instances of one "watched catalog", and `from_env` (the file from `PG_EXPLORER_MCP_*_FILE`, else the caller's files, else the default file in the pg-explorer-mcp folder), `_read` (files through `WatchedFiles.texts`, sections through `parse_service_file`, warnings in reading order) and `refresh()` (swapping the read content after a change on disk) are written once in `watched.py`, while `Glossary` and `SavedQueries` provide only `items()`, `read_section(name, options)` — the queries with their own `try/except` for the watcher's refusals — and three names: the variable, the default file and the text about an unreadable file. `parse_service_file` moved from `stands` to `watched`, where the format and the reading live (otherwise the import would close a cycle); the rule "a description in the server's language, else in the other one" is `i18n.localized`, called by `Entry.text()` and `SavedQuery.text()`. The fields `entries`, `queries`, `warnings`, `watched`, `paths` and the signatures `from_env(env, files)` are as before, the warnings byte for byte; `default_file` is gone — the class names the default file (`FILE`), and the tests go through `from_env({})`. The stands registry kept its own reading: two files, patterns, export copies and `reread()` returning a new registry — folding it into the base class would mean private cases.
 
-- `db._transact` — один скелет транзакции для `Database.query` и `Database._read`: очередь сессии, две попытки,
-  `BEGIN` с лимитами вызова и `ROLLBACK` и разбор сбоев (`QueryFailedError` для выражения, которое сервер отклонил;
-  закрытая сессия и вторая попытка при обрыве; `DatabaseUnavailableError` с `host_down=True` при втором обрыве) были
-  записаны дважды и разошлись в `continue`. Теперь `query` — это `_transact` с одним выражением, а `_read` — `_transact`
-  со своим хвостом (срез по `max_rows` и счётчики журнала запросов); открытие сессии осталось вне попыток, как было.
-  Тест: сессия, рвущаяся на первой попытке и проходящая на второй, проходит через `_transact` один раз и вторую
-  сессию открывает внутри него.
+- `db._transact` — one transaction skeleton for `Database.query` and `Database._read`: the session queue, two attempts, `BEGIN` with the call's limits and `ROLLBACK` and the failure parsing (`QueryFailedError` for a statement the server rejected; a closed session and a second attempt on a drop; `DatabaseUnavailableError` with `host_down=True` on the second drop) were written twice and had drifted in `continue`. Now `query` is `_transact` with a single statement, and `_read` is `_transact` with its own tail (the `max_rows` slice and the query-log counters); opening the session stayed outside the attempts, as it was. Test: a session failing on the first attempt and passing on the second goes through `_transact` once and opens the second session inside it.
 
-- `__main__.compose` — одно место решает, что подать: реестр со стендами даёт `Pool` и инструменты стенда с
-  инструкциями обоих, иначе одна `Database` и инструменты одной базы; бюджет, профиль, предупреждения, журнал запросов,
-  имя, глоссарий и сохранённые запросы уходят в инструменты одинаково в обеих ветках, где семь именованных аргументов
-  были записаны дважды. `main()` остаётся чтением окружения, языком, циклом stdio и `close()`. Тесты `compose` без
-  байтовых потоков: реестр со стендами даёт `Pool` и `list_schemas`/`compare_schema`; без реестра и с пустым —
-  `Database`, инструменты одной базы и никаких инструкций стендов.
+- `__main__.compose` — one place decides what to serve: a registry with stands yields a `Pool` and the stand tools with the instructions for both, otherwise one `Database` and the single database's tools; budget, profile, warnings, query log, name, glossary and saved queries go into the tools identically in both branches, where seven keyword arguments had been written twice. `main()` remains reading the environment, the language, the stdio loop and `close()`. The `compose` tests without byte streams: a registry with stands gives `Pool` and `list_schemas`/`compare_schema`; without a registry and with an empty one — `Database`, the single database's tools and no stands instructions.
 
-- `Registry.reread()` и `stands._file_targets`: реестр перечитывает сам себя по своим файлам и шаблонам, и
-  `Pool.refresh()` больше не передаёт их обратно в `load_registry`. `_file_targets(path, text, patterns, seen,
-  warnings)` — шов «один файл → его стенды с предупреждениями»: пароль в открытом виде, строки не того формата, секции
-  без `host` или с плохим портом, копии экспорта и повтор того, что найдено раньше. `load_registry` сузился до
-  «стенды включены? → обойти файлы → предупреждение, что ничего не найдено»; его параметры `files` и `patterns`
-  остались, ибо ими пользуются `exports.connections`, `install.py password --stand` и тесты. Предупреждения и порядок
-  секций прежние, байт в байт.
+- `Registry.reread()` and `stands._file_targets`: the registry rereads itself by its own files and patterns, and `Pool.refresh()` no longer passes them back into `load_registry`. `_file_targets(path, text, patterns, seen, warnings)` is the seam "one file → its stands with warnings": a password in clear text, lines of the wrong shape, sections without `host` or with a bad port, export copies and a repeat of what was found earlier. `load_registry` narrowed to "stands enabled? → walk the files → the nothing-found warning"; its `files` and `patterns` parameters stayed, for `exports.connections`, `install.py password --stand` and the tests use them. The warnings and the sections' order are as before, byte for byte.
 
-- `tools.ready`: разбор статуса, который говорит, что сервер поднялся (`install.py --check`), живёт рядом со
-  строками, которые он читает, — `connected_lines` и строка стендов; `install.py` берёт его оттуда.
+- `tools.ready`: the reading of a status that says the server is up (`install.py --check`) lives beside the lines it reads — `connected_lines` and the stands line; `install.py` takes it from there.
 
-- Запись сервера живёт в `clients`: `server_entry` (интерпретатор, `-I run.py`, копируемые переменные `COPIED_ENV`
-  без пароля, имя, профиль и язык), `server_name` (`pg` или `pg-<имя>` через `tools.DEFAULT_NAME`), `EXTENSION_CLIENTS`
-  и папка старого расширения `old_extension` — рядом с настройкой клиента из `CLIENTS`, а не по отдельному словарю
-  `SETTINGS_FILES`. `install.py` собирает запись через `clients.server_entry` со своим `run.py`, а `offer_import`
-  разбирает аргументы импорта общим `build_parser()` вместо `Namespace` из одиннадцати полей; `--profile` берёт
-  профили из `tools.PROFILES`. Всё, что печатает, осталось в `install.py`: пакет по-прежнему не печатает ничего.
+- The server entry lives in `clients`: `server_entry` (the interpreter, `-I run.py`, the copied `COPIED_ENV` variables without the password, the name, the profile and the language), `server_name` (`pg` or `pg-<name>` through `tools.DEFAULT_NAME`), `EXTENSION_CLIENTS` and the old extension folder `old_extension` — beside the client setting from `CLIENTS`, not in a separate `SETTINGS_FILES` dict. `install.py` assembles the entry through `clients.server_entry` with its own `run.py`, and `offer_import` parses the import arguments with the common `build_parser()` instead of an eleven-field `Namespace`; `--profile` takes the profiles from `tools.PROFILES`. Everything printed stays in `install.py`: the package still prints nothing.
 
-- `imports.read_jetbrains`: сторона JetBrains импорта читается одним вызовом — папки (`datagrip_folders`), общие для
-  проектов SSH-конфигурации и чтение каждой папки, сломанная названа и пропущена; строки возвращаются, а печатает
-  их `install.py`.
+- `imports.read_jetbrains`: the JetBrains side of the import is read by one call — the folders (`datagrip_folders`), the SSH configurations shared by the projects and the reading of each folder, a broken one named and skipped; the lines are returned, and `install.py` prints them.
 
-- Еженедельный `audit.yml` проверяет `uv.lock` из `develop`, а не из `main`. Расписание GitHub берёт из ветки
-  по умолчанию, `main`, где лежат выпуски, а lock там отстаёт от `develop` на десятки коммитов — именно в `develop`
-  Dependabot открывает свои PR. Checkout по расписанию берёт `develop`, как это делает `tests.yml`; заработает, когда
-  выпуск принесёт `audit.yml` в `main`, до тех пор по расписанию проверяется lock `main`. Тест следит, чтобы каждый
-  checkout в `audit.yml` и `tests.yml` переключался на `develop`.
+- The weekly `audit.yml` checks `uv.lock` from `develop`, not from `main`. GitHub takes the schedule from the default branch, `main`, where releases live, and its lock lags `develop` by dozens of commits — it is into `develop` that Dependabot opens its PRs. The scheduled checkout takes `develop`, as `tests.yml` does; it starts working once a release brings `audit.yml` to `main`, until then the schedule checks `main`'s lock. A test sees to it that every checkout in `audit.yml` and `tests.yml` switches to `develop`.
 
-- Джоба `lint` не гоняет ruff и mypy дважды, и mypy получает кэш. `pre-commit run --all-files` запускал три
-  локальных хука (`ruff check --fix`, `ruff format`, `mypy`), а те же три команды шли дальше отдельными шагами;
-  mypy — 15 секунд на каждом PR, `.mypy_cache` не сохранялся. Теперь pre-commit пропускает ровно локальные хуки
-  (`SKIP` — его собственный переключатель), шаги гоняют их команды один раз: ruff с аннотациями GitHub, mypy с
-  кэшем по `uv.lock`, `pyproject.toml` и `.python-version`, восстановленным до шага. Ни одна проверка не потеряна:
-  тест сверяет `SKIP` с хуками `.pre-commit-config.yaml`, то, что у каждого хука есть свой шаг, и что кэш
-  восстанавливается до mypy.
+- The `lint` job no longer runs ruff and mypy twice, and mypy gets a cache. `pre-commit run --all-files` ran three local hooks (`ruff check --fix`, `ruff format`, `mypy`), and the same three commands went on as separate steps; mypy — 15 seconds on every PR, `.mypy_cache` not saved. Now pre-commit skips exactly the local hooks (`SKIP` is its own switch), the steps run their commands once: ruff with GitHub annotations, mypy with a cache keyed by `uv.lock`, `pyproject.toml` and `.python-version`, restored before the step. No check is lost: a test verifies `SKIP` against the hooks of `.pre-commit-config.yaml`, that every hook has its step, and that the cache is restored before mypy.
 
-- Новая джоба `package` (Python 3.9 и 3.14) проверяет упаковку: `uv build`, установка wheel и сам wheel не
-  встречались ни в одном workflow, тесты запускали сервер только как `python -I run.py`, а `run.py` обещает, что
-  установленная копия стартует командой `pg-explorer-mcp` или `python -m pg_explorer_mcp`. Джоба сверяет lock
-  (`uv lock --check`), собирает wheel, ставит его в пустое окружение вне checkout'а и по `scripts/package_smoke.py`
-  посылает `initialize` и `tools/list` обоими способами: ответ должен назвать сервер с версией, которую объявляют
-  метаданные wheel и модуль (одна сборка дерева), и предложить инструменты; база не нужна. Тест гоняет тот же
-  сценарий на окружении проекта и сверяет способы запуска с обещанием `run.py`.
+- A new `package` job (Python 3.9 and 3.14) checks packaging: `uv build`, installing the wheel and the wheel itself appeared in no workflow, the tests ran the server only as `python -I run.py`, while `run.py` promises that an installed copy starts as `pg-explorer-mcp` or `python -m pg_explorer_mcp`. The job verifies the lock (`uv lock --check`), builds the wheel, installs it into an empty environment outside the checkout and by `scripts/package_smoke.py` sends `initialize` and `tools/list` both ways: the answer must name the server with the version the wheel's and the module's metadata declare (one build of the tree) and offer the tools; no database needed. A test runs the same scenario on the project's environment and checks the start ways against `run.py`'s promise.
 
-- Порог покрытия считает `install.py` и `run.py`. `source` был только `pg_explorer_mcp`, а `install.py` без базы
-  покрывал 93%: непокрытыми оставались ветки ошибок, для которых база не нужна. Теперь юнит-тесты проходят их —
-  строка не-JSON на stdout сервера, поток без `reconfigure`, клиент без файла настройки, закрытый терминал в вопросах
-  об остальных клиентах и об импорте, `import pg-service <file>` с `--print` и без целей, импорт и экспорт по «да» под
-  чужой блокировкой, экспорт, который инструмент отказывает готовить, `password` без хранилища на Linux (совет про
-  `secret-tool`), хранилище, отказывающее писать, `password --move` с файлом, который не читается после сохранения
-  или в котором строка со звёздочками остаётся, `export --pgpass` без файла, с нечитаемым файлом и с неудачной
-  записью. `install.py` без базы — 99,7%, `run.py` — тест, загружающий его как модуль. В CONTRIBUTING сказано, что
-  порог 95% берётся только с интеграционными тестами (Docker или `PG_EXPLORER_MCP_IT=1`).
+- The coverage threshold now counts `install.py` and `run.py`. `source` held only `pg_explorer_mcp`, and `install.py` without a database covered 93%: the uncovered were error branches that need no database. The unit tests now walk them — a non-JSON line on the server's stdout, a stream without `reconfigure`, a client without a settings file, a closed terminal in the questions about other clients and about import, `import pg-service <file>` with `--print` and without targets, import and export answered "yes" under someone else's lock, an export the tool refuses to prepare, `password` without a store on Linux (the `secret-tool` advice), a store refusing to write, `password --move` with a file unreadable after storing or one where the asterisk line remains, `export --pgpass` without a file, with an unreadable file and with a failed write. `install.py` without a database — 99.7%, `run.py` — a test loading it as a module. CONTRIBUTING says the 95% threshold holds only with the integration tests (Docker or `PG_EXPLORER_MCP_IT=1`).
 
-- `tests.yml` и CONTRIBUTING говорят правду о полном наборе. Заголовок обещал push-прогон после каждого слияния в
-  `develop` и `main`, но слияния делает автослияние встроенным токеном workflow — это push от `github-actions[bot]`,
-  и он не запускает ничего: 21 слияние с 27 ноября, ни одного push-прогона после 26 ноября. Полный набор (macOS,
-  PostgreSQL 13–18) идёт ночным прогоном и при push от человека; на PR — Linux и Windows, PostgreSQL 13, 16 и 18
-  и новая джоба `package`. Тест следит, чтобы заголовок снова не обещал push-прогон после каждого слияния.
+- `tests.yml` and CONTRIBUTING tell the truth about the full suite. The header promised a push run after every merge into `develop` and `main`, but the merges are done by auto-merge with the workflow's built-in token — a push by `github-actions[bot]`, which starts nothing: 21 merges since November 27, not one push run after November 26. The full suite (macOS, PostgreSQL 13–18) runs in the nightly run and on a push by a human; on a PR — Linux and Windows, PostgreSQL 13, 16 and 18, and the new `package` job. A test keeps the header from promising a push run after every merge again.
 
-- Образцы отказов в обоих README — настоящие тексты сервера. Показывался отказ «DELETE is not allowed. Only
-  read-only statements are: …» / «Команда DELETE запрещена. Разрешены только команды на чтение: …» — текст 0.7.0,
-  который `check_read_only` давно не говорит; та же строка стояла в образце журнала запросов. Теперь там то, что
-  сервер отвечает на самом деле («DELETE is not allowed: this server only reads, so tell the user the change cannot
-  be made here. Read-only statements: …»). Тест сверяет каждую строку образца ошибок (нет колонки, запрещённая
-  команда, нет читаемой таблицы) с `i18n.t()` и с отказом `check_read_only` на языке этого README, а `message`
-  отказной строки образца журнала — с отказом английского сервера.
+- The refusal samples in both READMEs are the server's real texts. Shown was the refusal "DELETE is not allowed. Only read-only statements are: …" — the text of 0.7.0, long unsaid by `check_read_only`; the same line stood in the query-log sample. Now there is what the server actually answers ("DELETE is not allowed: this server only reads, so tell the user the change cannot be made here. Read-only statements: …"). A test verifies every line of the error samples (no column, forbidden command, no readable table) against `i18n.t()` and `check_read_only`'s refusal in that README's language, and the `message` of the log sample's refusal line against the English server's refusal.
 
-- `commands/pg/setup.md` и `import.md` называют агента, в который регистрируется сервер. Шаг говорил, что
-  `install.py` «регистрирует сервер в файле настроек агента», и указывал на `~/.qwen/settings.json`, а без
-  `--client` `install.py` регистрирует сервер в GigaCode CLI (`~/.gigacode/settings.json`): модель, следовавшая
-  команде в Qwen Code, регистрировала сервер там, куда её клиент не смотрит. Теперь шаг пишет явно —
-  `install.py --client qwen` для Qwen Code, без `--client` — GigaCode CLI, — список `--client` перечисляет все
-  клиенты, включая `qwen` и `gigacode`, а в `import.md` то же сказано для записи `pg-stands`. В обоих README в
-  таблице `--client` появилась строка `gigacode` (умолчание, GigaCode CLI, `~/.gigacode/settings.json`), в FAQ —
-  GigaCode CLI и Junie, а «расширение есть только для Qwen Code» исправлено: `install.py` подключает расширение и
-  для GigaCode CLI. Поведение `install.py` не менялось; тесты сверяют команды с `clients.CLIENTS`.
+- `commands/pg/setup.md` and `import.md` name the agent the server is registered into. The step said `install.py` "registers the server in the agent's settings file" and pointed at `~/.qwen/settings.json`, while without `--client` `install.py` registers the server in GigaCode CLI (`~/.gigacode/settings.json`): a model following the command in Qwen Code registered the server where its client does not look. Now the step says it plainly — `install.py --client qwen` for Qwen Code, without `--client` — GigaCode CLI — the `--client` list enumerates every client including `qwen` and `gigacode`, and `import.md` says the same for the `pg-stands` entry. In both READMEs the `--client` table gained a `gigacode` row (the default, GigaCode CLI, `~/.gigacode/settings.json`), the FAQ — GigaCode CLI and Junie, and "the extension exists only for Qwen Code" is corrected: `install.py` connects the extension for GigaCode CLI too. `install.py`'s behavior did not change; tests check the commands against `clients.CLIENTS`.
 
-- CONTRIBUTING: сборка архива идёт не в каждом PR, а по фильтру `pull_request: paths` в `release.yml` — список
-  перечислен в абзаце о выпуске, и тест сверяет его с workflow; в раскладке `tests/` назван и `install_helpers.py`.
+- CONTRIBUTING: the archive build runs not on every PR but by the `pull_request: paths` filter in `release.yml` — the list is given in the release paragraph, and a test verifies it against the workflow; the `tests/` layout names `install_helpers.py` too.
 
-- `run_select` больше не отказывает `EXPLAIN` с запросом в скобках. `EXPLAIN (SELECT … UNION SELECT …)` —
-  так PostgreSQL принимает select в скобках — сервер отказывал: «EXPLAIN разрешён только для SELECT…», хотя
-  запрос и был SELECT. Проверка считала любые скобки после `EXPLAIN` списком опций и искала запрос за ними.
-  Теперь скобки с `ANALYZE`, `FORMAT` и другими опциями по-прежнему пропускаются, а скобки с запросом читаются
-  как запрос: первое слово в них — опция или начало запроса, и одно другим не бывает. Функция с побочным
-  эффектом внутри таких скобок по-прежнему отказывается.
+- `run_select` no longer refuses `EXPLAIN` with a query in parentheses. `EXPLAIN (SELECT … UNION SELECT …)` — that is how PostgreSQL takes a select in parentheses — the server refused: "EXPLAIN is allowed only for SELECT…", although the query was a SELECT. The check took any parentheses after `EXPLAIN` for the option list and looked for the query behind them. Now parentheses with `ANALYZE`, `FORMAT` and other options are still skipped, and parentheses with a query are read as the query: the first word in them is either an option or the start of a query, and one is never the other. A function with a side effect inside such parentheses is still refused.
 
-- Код выхода `install.py import --write` говорит и о регистрации. Когда настройки агента записать не удалось
-  (не JSON, блокировка), команда отвечала 0: она не смотрела на результат регистрации pg-stands. Теперь она
-  отвечает 1 и не идёт к проверке — как обычная регистрация. И `import --print` больше не принимается молча:
-  с `--write` он печатает запись pg-stands и ничего не регистрирует, без `--write` — печатает её после
-  предпросмотра. `password` принимает `--lang` после подкоманды, как `import` и `export`. А `password --move`,
-  не сумев перезаписать `~/.pgpass` (нечитаемый файл, нет прав), говорит об этом и отвечает 1 вместо того,
-  чтобы молчать или упасть трейсбеком: пароль в хранилище уже лежит, строка остаётся, и `status` о ней
-  предупреждает.
+- The exit code of `install.py import --write` also speaks about the registration. When the agent settings could not be written (not JSON, the lock), the command answered 0: it did not look at the pg-stands registration's result. Now it answers 1 and does not go on to the check — like a plain registration. And `import --print` is no longer accepted silently: with `--write` it prints the pg-stands entry and registers nothing, without `--write` it prints it after the preview. `password` accepts `--lang` after the subcommand, as `import` and `export` do. And `password --move`, having failed to rewrite `~/.pgpass` (an unreadable file, no permission), says so and answers 1 instead of staying silent or dying with a traceback: the password is already in the store, the line remains, and `status` warns about it.
 
-- Значение настройки вроде `PG_EXPLORER_MCP_SOCKET_TIMEOUT_S=²` больше не роняет запуск. `isdigit()` истинно для
-  «²», а `int("²")` бросает ValueError; теперь такое значение читается как неправильное и берётся порог по
-  умолчанию, как для «ten».
+- A setting value like `PG_EXPLORER_MCP_SOCKET_TIMEOUT_S=²` no longer kills the start. `isdigit()` is true for "²", and `int("²")` raises ValueError; now such a value is read as invalid and the default threshold is taken, as for "ten".
 
-- Пароли импорта не попадают в `repr`: `Connection.password` и `Plan.passwords` печатались в упавшем assert
-  теста или в отладчике.
+- Imported passwords do not leak into `repr`: `Connection.password` and `Plan.passwords` were printed by a failing test's assert or in a debugger.
 
-- `SECURITY.md` снова говорит правду о паролях: с 0.11.0 они лежат в хранилище системы (ADR 0012), а
-  `~/.pgpass` работает с предупреждением в `status`. В содержании обоих README появились разделы «Глоссарий» и
-  «Сохранённые запросы», и тест сверяет списки разделов с содержанием, а не только их количество.
+- `SECURITY.md` tells the truth about passwords again: since 0.11.0 they live in the system's store (ADR 0012), and `~/.pgpass` works with a warning in `status`. Both READMEs' tables of contents gained the "Glossary" and "Saved queries" sections, and a test checks the section lists against the tables of contents, not only their counts.
 
-- Dependabot обновляет обе ступени `github/codeql-action` одной группой, как задумано (ADR 0003): шаблону не
-  хватало `*` — Dependabot называет ступени `github/codeql-action/init` и `/analyze`, — и два PR уходили по
-  отдельности, оба красные. Обе ступени подняты до 4.39.5. Хук ruff в pre-commit берёт ruff из окружения
-  проекта (`uv run ruff`), как хук mypy: версия одна, из `uv.lock`, и PR Dependabot на ruff вливается сам, а не
-  падает на сверке `rev` с lock. Перед установкой pgbouncer в CI делается `apt-get update`: индекс пакетов в
-  образе runner устарел относительно зеркала, и `libevent` отдавался с 404.
+- Dependabot updates both steps of `github/codeql-action` as one group, as intended (ADR 0003): the pattern lacked a `*` — Dependabot names the steps `github/codeql-action/init` and `/analyze` — and two PRs went separately, both red. Both steps are raised to 4.39.5. The ruff hook in pre-commit takes ruff from the project's environment (`uv run ruff`), like the mypy hook: one version, from `uv.lock`, and a Dependabot PR on ruff merges itself instead of failing the `rev`-against-lock check. `apt-get update` runs before installing pgbouncer in CI: the runner image's package index had gone stale against the mirror, and `libevent` came back 404.
 
-- `describe_table` говорит, когда ссылающихся таблиц больше пятидесяти: список обрезался молча, без «… ещё»,
-  как это делает `list_tables`. А `compare_schema` на relkind, которого этот сервер не знает (каталог более
-  новой версии), называет отношение так, как каталог его написал, вместо INTERNAL_ERROR.
+- `describe_table` says when there are more than fifty referencing tables: the list was cut silently, without a "… more", as `list_tables` does. And `compare_schema` on a relkind this server does not know (a newer version's catalog) names the relation as the catalog spelled it, instead of INTERNAL_ERROR.
 
-- `run_select` отказывает `pg_stat_statements_reset()` и `pg_backup_pause()`/`pg_backup_resume()` (PG 17) —
-  их не было в таблице; и таблица теперь проверяется целиком, каждое имя и каждый префикс, а не девять имён
-  из сорока руками.
+- `run_select` refuses `pg_stat_statements_reset()` and `pg_backup_pause()`/`pg_backup_resume()` (PG 17) — they were missing from the table; and the table is now checked whole, every name and every prefix, instead of nine of forty names by hand.
 
-- Хранилище паролей в Secret Service: между тремя чтениями записи, которую переписывают, — пауза: три чтения
-  в один миг видели одну и ту же «разорванную» запись.
+- The password store in Secret Service: a pause between the three readings of the record being rewritten — three reads in one instant saw the same "torn" record.
 
-- Внутри: `log_context` — часть интерфейса `LogSource` журнала запросов (у одной базы — пустой словарь), а не
-  `getattr`; `scripts/_path.py` кладёт пакет и его драйвер на `sys.path` явно — раньше это был побочный эффект
-  импорта `demo.py`, на который молча полагался `agent_eval.py`; версия протокола в `protocol.py` — локальная
-  переменная, а не атрибут, который никто не читал.
+- Internals: `log_context` is part of the query log's `LogSource` interface (for a single database — an empty dict), not a `getattr`; `scripts/_path.py` puts the package and its driver on `sys.path` explicitly — before, that was a side effect of importing `demo.py` that `agent_eval.py` silently relied on; the protocol version in `protocol.py` is a local variable, not an attribute nobody read.
 
-- Реестр стендов, глоссарий и сохранённые запросы читаются одним механизмом, `watched.py`: пути, память о
-  прочитанном по mtime и размеру, чтение с одним терпением к отсутствующему и нечитаемому файлу. Прежде это
-  были три копии (`_stamp` в двух модулях, `LANGUAGES` в трёх); читатели оставили себе только то, что
-  значат их секции. Поведение не изменилось.
+- The stands registry, the glossary and the saved queries are read by one mechanism, `watched.py`: paths, memory of the read by mtime and size, reading with one patience for a missing and an unreadable file. These used to be three copies (`_stamp` in two modules, `LANGUAGES` in three); the readers kept only what their sections mean. No behavior change.
 
-- Один реестр названий инструментов. `build_tools` и `build_stand_tools` писали title и description каждого
-  инструмента дважды; теперь `TOOL_TEXTS` — одна таблица «инструмент → как называется и что о себе говорит» —
-  и `tool_text(name)`, который обе сборки раскладывают в `Tool(...)`. Аргумент `limit` у `sample_rows`, список
-  инструментов для `status` и общие строки `status` (заголовок, профиль, язык, журнал, глоссарий и запросы,
-  «подключено» и лимиты) — тоже в одном месте; порядок блоков глоссария и запросов в статусе стендов
-  стал таким же, как в статусе одной базы: глоссарий, затем запросы. Поведение не изменилось, кроме порядка
-  этих двух строк; новый тест сверяет названия и описания общих инструментов в обоих режимах.
+- One registry of tool names. `build_tools` and `build_stand_tools` wrote each tool's title and description twice; now `TOOL_TEXTS` is one table "tool → what it is called and says of itself" and `tool_text(name)`, which both builders spread into `Tool(...)`. The `limit` argument of `sample_rows`, the tool list for `status` and the common `status` lines (header, profile, language, log, glossary and queries, "connected" and the limits) are also in one place; the order of the glossary and queries blocks in the stands status became the same as in the single database's status: glossary, then queries. No behavior change except the order of those two lines; a new test checks the titles and descriptions of the common tools in both modes.
 
-- Состояние вызова — `Call`, а не три поля пула. Логин, который журнал запросов называет, и исходы стендов
-  текущего вызова жили в `Pool` (`current`, `outcomes`) и правились из `stand_tools` напрямую; теперь это один
-  тип `Call` с единственной точкой записи: заметка, пришедшая после того как вызов ответил, не принимается,
-  а следующий вызов начинается с нового `Call`. Пул остаётся соединениями; `pool.current` и `pool.outcomes` —
-  только чтение для журнала и тестов. Поведение не изменилось: тесты позднего стенда и молчащего хоста
-  проходят без правок, добавлены два теста самого `Call`.
+- The call's state is `Call`, not three pool fields. The login the query log names and the outcomes of the current call's stands lived in `Pool` (`current`, `outcomes`) and were edited from `stand_tools` directly; now it is one type `Call` with a single write point: a note arriving after the call has answered is not taken, and the next call starts with a new `Call`. The pool remains connections; `pool.current` and `pool.outcomes` are read-only for the log and the tests. No behavior change: the late-stand and silent-host tests pass unedited, two tests of `Call` itself added.
 
-- Экспорт в инструмент пишет свои файлы «всё или ничего»: когда второй файл не удаётся заменить (инструмент
-  держит его), записанные до него возвращаются как были — новый файл уходит, старый возвращается из датированной
-  копии, и сообщение говорит об этом. Прежде записанные до него оставались, хотя `ExportRefusedError` обещал
-  «ничего не записано». Механизм один — `user_files.staged_write()` — и импорт реестра с паролями пользуется
-  им же вместо ручного отката.
+- An export into a tool writes its files "all or nothing": when the second file cannot be replaced (the tool holds it), the ones written before it are returned as they were — the new file goes away, the old one comes back from the dated copy, and the message says so. Before, the ones written before it stayed, although `ExportRefusedError` promised "nothing was written". The mechanism is one — `user_files.staged_write()` — and the registry import with passwords uses it too instead of a manual rollback.
 
-- Целочисленные настройки читаются одним помощником, `environment.whole()`: прежде пять мест читали
-  переменную по-своему — соединение бросало ValueError («база не настроена»), бюджет предупреждал и брал
-  порог, пул и вход молча брали порог, и «²» ронял запуск. Теперь одно чтение и явная политика у каждого
-  вызывающего; знак делает значение неправильным (`-5` раньше проходило как отрицательный таймаут).
+- Integer settings are read by one helper, `environment.whole()`: five places used to read the variable each in its own way — the connection raised ValueError ("the database is not configured"), the budget warned and took the threshold, the pool and the entry silently took the threshold, and "²" killed the start. Now one reading and an explicit policy at each caller; a sign makes a value invalid (`-5` used to pass as a negative timeout).
 
-- `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]`: версия пишется одной командой во все файлы,
-  где она живёт, — `pyproject.toml`, `__init__.py`, оба манифеста, `uv.lock` (и `uv lock` вслед), пример
-  `status` обоих README, — а раздел «Не выпущено» становится разделом версии, и сверху открывается новый
-  пустой. Прежде было восемь правок руками, и `uv.lock` выпал из инструкции и из проверки: `release.py
-  version` теперь сверяет и его.
+- `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]`: the version is written by one command into every file it lives in — `pyproject.toml`, `__init__.py`, both manifests, `uv.lock` (and `uv lock` after), the `status` sample of both READMEs — and the "Unreleased" section becomes the version's section, with a new empty one opened above. There used to be eight hand edits, and `uv.lock` fell out of both the instruction and the check: `release.py version` now verifies it too.
 
-- ADR 0013 говорит, до каких пор поддерживается Python 3.9: до выпуска 1.0.0 или до тех пор, пока macOS
-  Command Line Tools не перестанут приносить его как `python3`, — что раньше. Компромиссы ради 3.9 (пины
-  mypy и pytest, восемь игнорируемых уязвимостей в audit.yml, `Union` вместо `|` в рантайме) ссылаются на
-  него, чтобы день снятия поддержки находил их одним поиском.
+- ADR 0013 says how long Python 3.9 is supported: until the 1.0.0 release or until macOS Command Line Tools stop shipping it as `python3` — whichever comes first. The compromises for 3.9 (the mypy and pytest pins, the eight ignored vulnerabilities in audit.yml, `Union` instead of `|` at runtime) reference it, so the day support ends finds them by one search.
 
-- Внутри: домашняя папка пользователя и папка `pg-explorer-mcp` вычисляются в одном месте
-  (`watched.user_home`, `folder_file` с именем папки) — четвёртая копия этой логики в реестре стендов ушла;
-  у `Client` есть `servers_field` — поле файла настроек, где живут сервера, — вместо двух одинаково
-  написанных веток «VS Code или остальные».
+- Internals: the user's home folder and the `pg-explorer-mcp` folder are computed in one place (`watched.user_home`, `folder_file` with the folder name) — the fourth copy of that logic left the stands registry; `Client` has `servers_field` — the settings file's field where the servers live — instead of two identically written "VS Code or the rest" branches.
 
-- Внутри: `db.connect_failure()` — одна точка, где решено, что значит неудача соединения: формы
-  исключений вендоренного pg8000 1.31 («network error» при обрыве после подключения, AttributeError вместо
-  «пароль не задан» на SCRAM, поля сервера словарём в `args[0]`) записаны в одном месте с указанием версии
-  драйвера, и проверены таблицей на сами формы, а не только через подмену драйвера.
+- Internals: `db.connect_failure()` — one point where what a connection failure means is decided: the exception shapes of the vendored pg8000 1.31 ("network error" on a drop after connecting, AttributeError instead of "no password given" on SCRAM, the server's fields as a dict in `args[0]`) are written down in one place with the driver's version, and checked by a table against the shapes themselves, not only through a driver substitute.
 
-- Одни правила для имени подключения и для списков хостов: `stand.database.schema` собирают
-  `section_name`/`section_label` (реестр и экспорт пользовались двумя копиями), часть имени проверяет один
-  `SECTION_PART` (импорт держал свой), а списки host/port пишет `join_hosts` — рядом со `split_hosts`, который
-  их читает; импорт и экспорт держали по своей копии «один порт на всех или по одному на хост».
+- One set of rules for the connection name and the host lists: `stand.database.schema` is assembled by `section_name`/`section_label` (the registry and the export used two copies), a part of the name is checked by one `SECTION_PART` (the import kept its own), and the host/port lists are written by `join_hosts` — beside `split_hosts`, which reads them; import and export each kept a copy of "one port for all or one per host".
 
-- Внутри: тексты разложены по доменам — пакет `texts/`, по файлу на первое слово ключа (`health.py`,
-  `install.py`, `stands.py`, `sql.py`…), `i18n.py` (было 1631 строки, самое частое место правок) собирает
-  их в `EN`/`RU` и остаётся единственным именем, которое импортируют модули и тесты; правка одного текста
-  больше не конфликтует с соседней. Заодно `test_every_text_is_used` стал настоящим: раньше каждый ключ
-  находил сам себя в словаре `i18n.py`; теперь в нём названы два ключа, собираемых из имени хранилища,
-  и ключ в одинарных кавычках (`t('compare.like')`) тоже считается запрошенным.
+- Internals: the texts are laid out by domain — the `texts/` package, one file per key's first word (`health.py`, `install.py`, `stands.py`, `sql.py`…), `i18n.py` (1631 lines before, the most edited place) assembles them into `EN`/`RU` and stays the only name modules and tests import; editing one text no longer conflicts with its neighbor. Along the way `test_every_text_is_used` became real: every key used to find itself in the `i18n.py` dict; now it names the two keys assembled from the store's name, and a key in single quotes (`t('compare.like')`) counts as requested too.
 
-- Внутри: тесты `compare_schema` вынесены из `tests/test_stands.py` (1968 → 1617 строк) в
-  `tests/test_compare_schema.py`; реестр, пул и инструменты многие берут оттуда же (`stands_tests.pool` и др.),
-  ничего не продублировано.
+- Internals: the `compare_schema` tests moved out of `tests/test_stands.py` (1968 → 1617 lines) into `tests/test_compare_schema.py`; the registry, the pool and the tools are imported from there by many (`stands_tests.pool` and the rest), nothing duplicated.
 
-- `scripts/update_vendor.py`: вендоренные пакеты обновляются одной командой — новые версии в
-  `requirements.txt`, wheel-файлы с PyPI, сверенные с SHA-256 из его JSON, замена папок, таблица и хеши в README
-  `_vendor`, в конце `check_vendor.py`; `--dry-run` только скачивает и сверяет. Версия без чистого Python-wheel
-  отказывается, файл с чужим хешем не распаковывается, пакет, покинувший манифест, удаляется.
+- `scripts/update_vendor.py`: the vendored packages update by one command — new versions into `requirements.txt`, the wheel files from PyPI verified against the SHA-256 from its JSON, the folders replaced, the table and the hashes in the `_vendor` README, `check_vendor.py` at the end; `--dry-run` only downloads and verifies. A version without a pure-Python wheel is refused, a file with someone else's hash is not unpacked, a package that left the manifest is removed.
 
-- Внутри: тесты стоят по командам и швам, а не двумя файлами по полторы тысячи строк. Общие фикстуры реестра,
-  пула и инструментов (`registry`, `pool`, `tools`, `settings_path`) — в `conftest.py`, помощники — в
-  `tests/helpers.py` (секции реестра, `by_name`) и `tests/install_helpers.py` (запись entry, изолированный
-  дом, DBeaver, держатель и проба блокировки). `test_stands.py` (1968 → 555) сложился в `test_stands_pool.py`
-  (пул, инструменты без базы, вход сервера), `test_stands_waiting.py` (поздние и молчащие стенды) и
-  `test_compare_schema.py`; `test_install.py` (1422 → 331) — в `test_install_import`, `test_install_export`,
-  `test_install_password`, `test_install_lock`.
+- Internals: the tests stand by commands and seams, not as two files of one and a half thousand lines each. The shared registry, pool and tools fixtures (`registry`, `pool`, `tools`, `settings_path`) are in `conftest.py`, the helpers in `tests/helpers.py` (registry sections, `by_name`) and `tests/install_helpers.py` (writing an entry, the isolated home, DBeaver, the lock holder and probe). `test_stands.py` (1968 → 555) folded into `test_stands_pool.py` (the pool, the tools without a database, the server entry), `test_stands_waiting.py` (late and silent stands) and `test_compare_schema.py`; `test_install.py` (1422 → 331) — into `test_install_import`, `test_install_export`, `test_install_password`, `test_install_lock`.
 
-- `db_health` на стенде снова попадает в журнал запросов со стендом, схемой, ролью и базой, а пул за ним не
-  растёт. `Pool.database()` узнавал поток стенда вызова по нескольким стендам по `deadline() is None`, но с
-  бюджетом времени `db_health` (`time_budget`, ADR 0009) тот же дедлайн стоит и в потоке самого вызова: тот уходил
-  по ветке «поток стенда» — `call.login` не ставился, `trim()` не вызывался (пул рос сверх предела на каждую
-  проверенную базу), а MainThread навсегда оставался «пользователем» соединений, и после смены секции старое
-  соединение не закрывалось. Теперь `answer_by()` ставит явный маркер (`worker()`), `time_budget()` его не трогает,
-  и пул различает два случая.
+- `db_health` on a stand reaches the query log again with the stand, schema, role and database, and the pool behind it no longer grows. `Pool.database()` recognized the call's stand thread by several stands through `deadline() is None`, but with `db_health`'s time budget (`time_budget`, ADR 0009) the same deadline stands in the call's own thread: that one took the "stand thread" branch — `call.login` was not set, `trim()` was not called (the pool grew past the limit for every database checked), and MainThread stayed a "user" of the connections forever, so after a section change the old connection was never closed. Now `answer_by()` sets an explicit marker (`worker()`), `time_budget()` does not touch it, and the pool tells the two cases apart.
 
-- `db_health` по стенду не падает с INTERNAL_ERROR, когда бюджет времени закончился между двумя базами.
-  `health.report()` ловит OverdueError внутри одной базы, но между базами его бросает `Pool.database()`, и ошибка
-  вырывалась из инструмента: в журнале запросов FAILED, отчёт первой базы пропадал — вопреки ADR 0009 («Return
-  partial evidence»). Теперь ответ заканчивается той же строкой «бюджет исчерпан», что и отчёт одной базы, под
-  заголовком базы, которая уже не успела, а прочитанное ранее остаётся.
+- `db_health` by stand does not die with INTERNAL_ERROR when the time budget ran out between two databases. `health.report()` catches OverdueError inside one database, but between databases it is `Pool.database()` that raises it, and the error tore out of the tool: FAILED in the query log, the first database's report lost — against ADR 0009 ("Return partial evidence"). Now the answer ends with the same "budget exhausted" line as a single database's report, under the heading of the database that no longer fit, and what was read before stays.
 
-- Таймаут сокета при настройке сессии после входа объясняется, а не роняет вызов «Internal error». `_prepared`
-  ловил только ошибки pg8000, а первый `sock.read` ответа в вендорном драйвере стоит вне его собственного try:
-  сырое `socket.timeout` вырывалось наружу, и соединение не закрывалось. К тому же `close()` в ветке except мог
-  сам бросить `InterfaceError("network error")` и заменить объяснение. Теперь ловится и `OSError`, соединение
-  закрывается под `suppress`, и поднимается «Подключение есть, но включить сессию только на чтение не удалось:
-  timed out» с host_down для таймаута: другой логин на том же хосте не ждёт.
+- A socket timeout while setting the session up after login is explained instead of dropping the call with "Internal error". `_prepared` caught only pg8000's errors, and the first `sock.read` of the answer in the vendored driver stands outside its own try: a raw `socket.timeout` tore out, and the connection was not closed. Besides, `close()` in the except branch could itself raise `InterfaceError("network error")` and replace the explanation. Now `OSError` is caught too, the connection is closed under `suppress`, and "Connected, but the read-only session could not be started: timed out" is raised with host_down for a timeout: another login on the same host does not wait.
 
-- Три входа подключения получают своё объяснение вместо INTERNAL_ERROR или неверной подсказки. `PGSSLROOTCERT`
-  с отсутствующим файлом ронял `_open` сырым FileNotFoundError — теперь это «TLS-соединение с … не установилось:
-  … Проверьте PGSSLMODE и PGSSLROOTCERT», и другие логины записи с тем же сертификатом не пробуются. `PGPORT` вне
-  1…65535 (`99999`, `-1`, `0`) принимался: дальше падал pg8000, а подсказка винила PGHOST — теперь «PGPORT='99999'
-  — не номер порта от 1 до 65535» тем же путём «не настроено», а секция реестра с таким портом пропускается с
-  предупреждением. И таймаут, который pg8000 со второго чтения заворачивает в `InterfaceError("network error")`,
-  считался «хост ответил», хотя текст говорил «timed out»: следующий логин на мёртвом хосте пробовался, и стенд
-  стоил таймаут на каждый логин вместо одного на вызов (ADR 0006). Теперь таймаут — в самом исключении или в его
-  причине — первым делом даёт host_down.
+- Three connection entries get their explanation instead of INTERNAL_ERROR or a wrong hint. `PGSSLROOTCERT` with a missing file killed `_open` with a raw FileNotFoundError — now it is "the TLS connection to … could not be established: … Check PGSSLMODE and PGSSLROOTCERT", and the entry's other logins with the same certificate are not tried. `PGPORT` outside 1…65535 (`99999`, `-1`, `0`) was accepted: pg8000 fell over later, and the hint blamed PGHOST — now "PGPORT='99999' is not a port number from 1 to 65535" by the same "not configured" path, and a registry section with such a port is skipped with a warning. And a timeout, which pg8000 from the second read on wraps into `InterfaceError("network error")`, counted as "the host answered", although the text said "timed out": the next login on a dead host was tried, and a stand cost a timeout per login instead of one per call (ADR 0006). Now a timeout — in the exception itself or in its cause — gives host_down first.
 
-- Строка на входе, вложенная глубже, чем идёт JSON-сканер, — PARSE_ERROR, а не гибель сервера. `json.loads`
-  бросает на ней RecursionError, а не ValueError, а `handle_line` ловил только ValueError: 2 КБ скобок на
-  Python 3.9 убивали main(), и агент терял сервер. Теперь это тот же ответ PARSE_ERROR, и следующая строка
-  обслуживается как обычно.
+- An input line nested deeper than the JSON scanner goes — PARSE_ERROR, not the server's death. `json.loads` raises RecursionError on it, not ValueError, and `handle_line` caught only ValueError: 2 KB of brackets on Python 3.9 killed main(), and the agent lost the server. Now it is the same PARSE_ERROR answer, and the next line is served as usual.
 
-- `schema_diagram` больше не отвечает успехом диаграммой, которую Mermaid не разбирает. Таблица `class`, `style`,
-  `erDiagram`, `u` или `classDef`, имя в кавычках с `%` или `\` (`"100%"`, `"a\b"`), метка связи из колонки `to`,
-  `one`, `many`, `u`, `classDef` и атрибут или тип `pk`, `fk`, `uk` в любом регистре ломали всю диаграмму там, где
-  её рендерят. Теперь такие слова Mermaid берутся в кавычки без учёта регистра, `%` и `\` внутри кавычек идут
-  полноширинными знаками (`％`, `＼`), управляющий символ — пробелом, а `pk`/`fk`/`uk` получают завершающий `_`;
-  что рендерилось раньше, осталось тем же текстом. И таблица, которую роль не может читать, больше не рисуется —
-  ни с колонками и комментариями, ни со связью на неё, даже когда на неё ведёт внешний ключ схемы, и через неё
-  ничего не достигается с `depth`: все запросы диаграммы спрашивают привилегии, как `list_tables` и
-  `describe_table` (ADR 0008).
+- `schema_diagram` no longer answers success with a diagram Mermaid cannot parse. A table named `class`, `style`, `erDiagram`, `u` or `classDef`, a quoted name with `%` or `\` (`"100%"`, `"a\b"`), a relation label from the columns `to`, `one`, `many`, `u`, `classDef` and an attribute or type `pk`, `fk`, `uk` in any case broke the whole diagram wherever it is rendered. Now Mermaid's own words are quoted case-insensitively, `%` and `\` inside quotes go as full-width twins (`％`, `＼`), a control character as a space, and `pk`/`fk`/`uk` get a trailing `_`; what rendered before stays the same text. And a table the role cannot read is no longer drawn — neither with columns and comments nor with a relation to it, even when a foreign key of the schema points at it and nothing is reached through it at `depth`: all the diagram's queries ask about privileges, as `list_tables` and `describe_table` do (ADR 0008).
 
-- `install.py` пишет запись в настройки любого клиента одним путём и не падает на файле в UTF-16. `register` писал
-  файл GigaCode и Qwen сам, а `install_into` остальные клиенты — через `clients.write`: файл в UTF-16 (так пишет
-  `>` в PowerShell) ронял обе дороги трейсбеком UnicodeDecodeError; файл с комментарием через `register` обрывал
-  команду `sys.exit` изнутри функции, и `offer_clients` на первом сломанном `~/.qwen/settings.json` умирал, не
-  зарегистрировав остальные клиенты. Теперь такой файл оставляется как есть, печатается текст для вставки вручную,
-  команда отвечает 1, а остальные клиенты регистрируются. Запись без `env` больше не роняет `clients.write`
-  (KeyError), и в файле лежит ровно та запись, что дали, — без пустого `env`.
+- `install.py` writes the entry into any client's settings by one path and does not die on a UTF-16 file. `register` wrote the GigaCode and Qwen files itself, the other clients — through `clients.write`: a UTF-16 file (that is what `>` in PowerShell writes) killed both paths with a UnicodeDecodeError traceback; a file with a comment through `register` cut the command short with a `sys.exit` from inside a function, and `offer_clients` died on the first broken `~/.qwen/settings.json` without registering the other clients. Now such a file is left as it is, the text for pasting by hand is printed, the command answers 1, and the other clients register. An entry without `env` no longer kills `clients.write` (KeyError), and the file holds exactly the entry given — without an empty `env`.
 
-- Экспорт соединений больше не теряет имя базы и не ведёт схему не туда. URL pgjdbc кодирует имя базы и
-  `currentSchema` так, как драйвер их читает: база `a+b` читалась обратно как «a b», `db?x` — как «db». В
-  `pg_service.conf` и в расширении PostgreSQL для VS Code стояло `options=-c search_path=Billing,public`, а
-  PostgreSQL складывает имя без кавычек в нижний регистр — соединение шло в `billing`. Теперь схема берётся в
-  двойные кавычки, когда это нужно (`search_path="Billing",public`), как в `SET search_path` самого сервера и в
-  экспорте pgAdmin, а простые схемы остаются прежним текстом; то же с `currentSchema` в URL для DataGrip, который
-  драйвер передаёт как `search_path` дословно. Три копии `quote_ident` стали одной в `db.py`.
+- The connections export no longer loses the database name and no longer leads the schema astray. The pgjdbc URL encodes the database name and `currentSchema` the way the driver reads them: the database `a+b` read back as "a b", `db?x` as "db". In `pg_service.conf` and in the VS Code PostgreSQL extension stood `options=-c search_path=Billing,public`, and PostgreSQL folds an unquoted name to lower case — the connection went to `billing`. Now the schema is double-quoted when it needs to be (`search_path="Billing",public`), as in the server's own `SET search_path` and in the pgAdmin export, and plain schemas stay the same text; likewise `currentSchema` in the URL for DataGrip, which the driver passes as `search_path` verbatim. Three copies of `quote_ident` became one in `db.py`.
 
-- Отказ на одном стенде называет стенд, базу и схему. `describe_table {stand: dev1, table: orders}` на недоступном
-  стенде отвечал «Nothing accepts connections at 127.0.0.1:1…»: `Tool.call` превращает исключение в текст, и модель
-  не знала, к какому стенду, базе и схеме сервер подключился сам, хотя докстринг модуля обещает «каждый ответ
-  начинается с того, откуда он». Теперь `labelled(target, run)` ставит метку «стенд / база / схема: » перед причиной
-  в list_tables, search_schema, describe_table, sample_rows, schema_diagram, explain_query и run_select на одном
-  стенде — тип исключения сохраняется, исход в журнале запросов тот же, — а describe_table без схемы, не сумев
-  спросить ни одну базу, называет стенд и последнюю из них; `db_health` не тронут, его отчёт сам говорит о
-  недоступной базе под меткой. Внутри: правило «отказ стенда — две строки и исход в `pool.note`» было написано
-  девять раз с четырьмя копиями таблицы исходов (поток `_ask_stands` считал любую ошибку ERROR); теперь
-  `outcome_of(exc)` — одна таблица, а `failure(pool, stand, label, exc)` — заметка и две строки для `_compare_many`,
-  `_with_login`, `_whole_stand` и потока `_ask_stands`. Ответы по нескольким стендам побайтно прежние.
+- A refusal on one stand names the stand, the database and the schema. `describe_table {stand: dev1, table: orders}` on an unreachable stand answered "Nothing accepts connections at 127.0.0.1:1…": `Tool.call` turns an exception into text, and the model did not know which stand, database and schema the server itself had connected to, although the module docstring promises "every answer starts with where it is from". Now `labelled(target, run)` puts the "stand / database / schema: " label before the reason in list_tables, search_schema, describe_table, sample_rows, schema_diagram, explain_query and run_select on one stand — the exception type is preserved, the outcome in the query log is the same — and describe_table without a schema, having failed to ask any database, names the stand and the last of them; `db_health` is untouched, its report speaks of the unreachable database under its own label. Internals: the rule "a stand's refusal — two lines and the outcome in `pool.note`" was written nine times with four copies of the outcomes table (the `_ask_stands` thread counted any error as ERROR); now `outcome_of(exc)` is one table, and `failure(pool, stand, label, exc)` — the note and the two lines for `_compare_many`, `_with_login`, `_whole_stand` and the `_ask_stands` thread. The answers over several stands are byte-for-byte as before.
 
-- Внутри: `build_tools` и `build_stand_tools` собирают аргументы, условный инструмент и финал сборки одним местом.
-  Словари `{"type": "string", "description": t("argument.…")}` (двадцать мест, шесть текстов в обеих сборках),
-  условный блок `run_saved_query`, фильтр по профилю с `replace`, рамка статуса и близнецы `glossary_lines` /
-  `queries_lines` стали `argument(key, **text)`, `saved_query_tool(…)`, `finish(…)`, `status_frame(…)` и
-  `catalog_lines(…)`. Тексты `tools/list`, `status` и `stand_status` побайтно прежние в обоих языках, трёх
-  профилях, с сохранёнными запросами и без (сверено листингами до и после); на стенде `run_saved_query`
-  по-прежнему требует `schema`, `analyze` остаётся boolean, публичные сигнатуры сборок не изменились.
+- Internals: `build_tools` and `build_stand_tools` assemble the arguments, the conditional tool and the final of the build in one place. The `{"type": "string", "description": t("argument.…")}` dicts (twenty places, six texts in both builds), the `run_saved_query` conditional block, the profile filter with `replace`, the status frame and the `glossary_lines`/`queries_lines` twins became `argument(key, **text)`, `saved_query_tool(…)`, `finish(…)`, `status_frame(…)` and `catalog_lines(…)`. The texts of `tools/list`, `status` and `stand_status` are byte-for-byte as before in both languages, three profiles, with saved queries and without (verified by listings before and after); on a stand `run_saved_query` still requires `schema`, `analyze` stays boolean, the builders' public signatures did not change.
 
-- `schema` и `database` читаются в одном месте. Проверка была написана четыре раза с тремя текстами, а на стендах
-  `schema: 5` отвечал «Pass schema: …», как будто аргумент не передавали, `database: 5` в `list_tables` молча
-  перечислял все базы, а `run_select` просил передать `database`, хотя оно передано; `list_tables` с
-  `schema='"billing"'` держал кавычки в сообщении, `describe_table` снимал. Теперь `schema_of(value, text)` — `None`,
-  когда аргумент оставлен (пустой и из одних пробелов — как `Tool.call` и читал его раньше), иначе имя без пробелов
-  и кавычек; не-строка отказывает текстом, который выбрал инструмент (для диаграммы — вызываемым, он стоит запроса),
-  а для базы — новым текстом `error.database` (EN и RU). На стендах `_read` читает оба аргумента один раз на вызов,
-  `Registry.target` и `_databases` принимают уже прочитанные имена, и ни один стенд не спрашивается. Ответы для
-  строковых аргументов побайтно прежние. Правило «нет ни одной таблицы в схеме — спросить во всех схемах и сказать
-  об этом» осталось в двух рекурсиях: три его варианта расходятся в условии и через помощника не короче.
+- `schema` and `database` are read in one place. The check was written four times with three texts, and on stands `schema: 5` answered "Pass schema: …" as if the argument had not been passed, `database: 5` in `list_tables` silently enumerated all databases, and `run_select` asked to pass `database` although it was passed; `list_tables` with `schema='"billing"'` kept the quotes in the message, `describe_table` stripped them. Now `schema_of(value, text)` is `None` when the argument is left out (empty and all-spaces — as `Tool.call` read it before), else the name without spaces and quotes; a non-string is refused with the text the tool chose (for the diagram — by the callee, it is worth a query), and for the database — with the new `error.database` text (EN and RU). On stands `_read` reads both arguments once per call, `Registry.target` and `_databases` take the already-read names, and no stand is asked. The answers for string arguments are byte-for-byte as before. The rule "not a single table in the schema — ask across all schemas and say so" stayed in two recursions: its three variants differ in a condition and are not shorter through a helper.
 
-- `status` считает глоссарий после перечитывания. В одном ответе могли стоять «glossary: 1 entry from …» и «warning:
-  line 5 is neither [section] nor key=value»: счёт шёл от файла, прочитанного при запуске, а предупреждение — от
-  перечитанного. Теперь `status_frame` перечитывает глоссарий и сохранённые запросы до хвоста, и счёт с
-  предупреждениями говорят об одном состоянии файла — в статусе одной базы и в статусе стендов. А `db_health` стенда
-  с учёткой на каждую схему писал «Scope: permitted relations, schema=*», хотя читал только схемы реестра: когда
-  схема не названа, строка области называет их (`health.scope_schemas`, длинный список режет `listed()`); названная
-  схема сужает чтение дальше, и строка по-прежнему называет её.
+- `status` counts the glossary after rereading. One answer could hold "glossary: 1 entry from …" and "warning: line 5 is neither [section] nor key=value": the count came from the file read at start-up, the warning from the reread one. Now `status_frame` rereads the glossary and the saved queries before the tail, and the count with the warnings speak of one state of the file — in the single database's status and in the stands status. And a stand's `db_health` with an account per schema wrote "Scope: permitted relations, schema=*" although it read only the registry's schemas: when no schema is named, the scope line names them (`health.scope_schemas`, a long list cut by `listed()`); a named schema narrows the reading further, and the line still names it.
 
 
-- Выпуск 0.14.0: сверка игнор-листа `audit.yml` по ADR 0013 — все восемь PYSEC остаются, их исправления
-  требуют Python 3.10+; восемь Dependabot-алертов по `uv.lock` (только dev-зависимости: urllib3, python-dotenv,
-  requests, pytest) закрыты как `no_fix_planned` со ссылкой на ADR 0013 и пересматриваются на следующем выпуске.
+- Release 0.14.0: the `audit.yml` ignore list re-checked by ADR 0013 — all eight PYSEC stay, their fixes need Python 3.10+; the eight Dependabot alerts on `uv.lock` (dev-only dependencies: urllib3, python-dotenv, requests, pytest) were closed as `no_fix_planned` with a link to ADR 0013 and are re-read at the next release.
 
 ## 0.13.0 — 2026-11-26
 
-- `compare_schema` замечает различия в поведении схемы, а не только в её составе. Представление с другим
-  условием или колонка с другим режимом IDENTITY (`ALWAYS` против `BY DEFAULT`) считались одинаковими:
-  у колонки сравнивались тип, `NOT NULL` и выражение по умолчанию, а определение представления не читалось
-  вовсе. Теперь представление и материализованное представление сравниваются по тому, что они выбирают
-  (пробелы приведены к одному), колонка — ещё и по режиму IDENTITY и по выражению генерируемой колонки,
-  которое раньше показывалось как `DEFAULT`. Определения, различающиеся только далеко от начала,
-  показываются с того места, где они расходятся.
-  Способ печати сервера различием не считается: PostgreSQL 13 пишет имя отношения у каждой колонки
-  представления (`docs.id`), 16 и 18 — нет, если у представления один источник; такие определения
-  приводятся к одному виду.
+- `compare_schema` notices differences in the schema's behavior, not only in its composition. A view with another condition or a column with another IDENTITY mode (`ALWAYS` against `BY DEFAULT`) counted as equal: a column was compared by type, `NOT NULL` and the default expression, and the view's definition was not read at all. Now a view and a materialized view are compared by what they select (whitespace normalized), a column also by its IDENTITY mode and by a generated column's expression, which used to show as `DEFAULT`. Definitions differing only far from their start are shown from where they diverge. The server's way of printing is not counted a difference: PostgreSQL 13 writes the relation name on every column of a view (`docs.id`), 16 and 18 do not when the view has one source; such definitions are normalized to one shape.
 
 
-- Код выхода установщика говорит о том, что произошло. Когда настройки клиента записать не удалось (например,
-  в них комментарии, которых JSON не допускает) или блокировку не дождались, `install.py` отвечал 0: он не
-  смотрел на результат регистрации. Теперь он отвечает 1 и не идёт дальше к проверке. И `--check` больше не
-  отвечает 1 на рабочей базе при маленьком бюджете ответа: строка `database: …` — и строка о стендах —
-  остаётся в ответе `status`, каким бы ни был бюджет. Раньше ответ обрезался раньше неё, и установщик,
-  который читает её, не находил подключения.
+- The installer's exit code says what happened. When the client settings could not be written (comments in them that JSON does not allow, say) or the lock was not waited for, `install.py` answered 0: it did not look at the registration's result. Now it answers 1 and does not go on to the check. And `--check` no longer answers 1 on a working database with a small answer budget: the `database: …` line — and the stands line — stays in the `status` answer whatever the budget. Before, the answer was cut ahead of it, and the installer, which reads it, found no connection.
 
 
-- Каталог показывает только то, что роль может прочитать на самом деле. Права SELECT на таблицу мало без
-  права USAGE на её схему: запрос к таблице заканчивается ошибкой 42501. `list_tables` и `search_schema`
-  показывали такую таблицу, а `sample_rows` или `describe_table` затем падали. Теперь отношение считается
-  доступным для чтения, только когда есть оба права — во всех запросах каталога, как в `db_health`.
-  Если такую таблицу назвать прямо, сервер говорит, чего не хватает (`GRANT USAGE ON SCHEMA …`), а не
-  «таблица не найдена»; то же — когда роли вообще нечего читать. В режиме многих стендов список, как и
-  прежде, определяется схемами реестра.
+- The catalog shows only what the role can actually read. SELECT on a table is worth little without USAGE on its schema: a query for the table ends with 42501. `list_tables` and `search_schema` showed such a table, and `sample_rows` or `describe_table` then fell over. Now a relation counts as readable only when both privileges are there — in every catalog query, as in `db_health`. Name such a table directly and the server says what is missing (`GRANT USAGE ON SCHEMA …`), not "table not found"; the same when the role can read nothing at all. In the many-stands mode the list is still decided by the registry's schemas, as before.
 
 
 
-- Имя таблицы можно передать вместе с её схемой и аргументом `schema` одновременно. `describe_table` с
-  `table="shop.orders"` и `schema="shop"` отвечал «таблица не найдена»: имя не разбиралось, когда схема
-  задана отдельным аргументом. Теперь, если имя и аргумент называют одну схему, они читаются как один стол;
-  если разные — сервер прямо говорит о конфликте, а не ищет таблицу в чужой схеме. Схема, которой в базе
-  нет (например, «public» наугад), по-прежнему не мешает. Имя разбирается по точке вне кавычек, так что
-  таблица с точкой в имени в кавычках не путается. То же на стендах.
+- A table can be passed together with its schema and the `schema` argument at once. `describe_table` with `table="shop.orders"` and `schema="shop"` answered "table not found": the name was not parsed when the schema came as its own argument. Now, when the name and the argument name one schema, they are read as one; when they differ — the server says so plainly instead of looking for the table in the wrong schema. A schema the database does not have (a guessed "public", say) still does not interfere. The name is parsed by dots outside quotes, so a table with a dot in a quoted name is not confused. The same on stands.
 
 
-- Крупные значения читаются порциями, а не все сразу. Ответ и так режет каждое значение до 200 символов,
-  но строки курсор грузил целиком, до 201 за раз: выборка из 80 значений по 256 КиБ занимала 20,6 МиБ
-  памяти при ответе в 8000 символов. Теперь курсор вычитается партиями, размер следующей подстраивается под
-  вес прочитанных строк, и, прочитав 1 МиБ данных, сервер останавливается: для той же выборки — 1,8 МиБ, а
-  ответ говорит прямо: «(4 rows); the rest is not read: the rows are large, and at most 1 MiB of data is
-  read at once…». Результат из мелких строк читается за два-три обмена с сервером вместо одного. Первая
-  строка результата всегда читается целиком, какой бы крупной она ни была. Для `bytea` больше не строится
-  hex-представление всего значения ради первых 200 символов.
+- Large values are read in batches, not all at once. The answer cuts every value to 200 characters anyway, but the cursor loaded rows whole, up to 201 at a time: a selection of 80 values of 256 KiB took 20.6 MiB of memory for an 8,000-character answer. Now the cursor is read in batches, the next one's size fitted to the weight of the rows read, and, having read 1 MiB of data, the server stops: for the same selection — 1.8 MiB, and the answer says it plainly: "(4 rows); the rest is not read: the rows are large, and at most 1 MiB of data is read at once…". A result of small rows is read in two or three exchanges with the server instead of one. The first row of a result is always read whole, however large. For `bytea` the hex representation of the whole value is no longer built for the first 200 characters.
 
 
 
-- `describe_table` показывает, как колонка получает значения: `GENERATED ALWAYS AS IDENTITY`,
-  `GENERATED BY DEFAULT AS IDENTITY` или `GENERATED ALWAYS AS (…) STORED`. Колонка IDENTITY выглядела как
-  обычная — у неё нет выражения по умолчанию в каталоге, — а генерируемая как имеющая `DEFAULT`. Теперь
-  `describe_table` и `compare_schema` строят текст колонки одним кодом и говорят одно и то же.
+- `describe_table` shows how a column gets its values: `GENERATED ALWAYS AS IDENTITY`, `GENERATED BY DEFAULT AS IDENTITY` or `GENERATED ALWAYS AS (…) STORED`. An IDENTITY column looked ordinary — it has no default expression in the catalog — and a generated one as having a `DEFAULT`. Now `describe_table` and `compare_schema` build the column's text by one code and say the same thing.
 
 ## 0.12.0 — 2026-11-26
 
-- Ошибка хранилища паролей больше не содержит секретов. На macOS утилита `security` принимает запись
-  аргументом команды, и при таймауте или сбое запуска текст исключения цитировал команду целиком — вместе
-  с записью паролей в Base64; этот текст печатали `install.py password` и `install.py import`. Теперь
-  сообщение называет операцию (чтение, запись, удаление) и причину — таймаут или то, почему утилита не
-  запустилась, — а исключение утилиты не попадает в цепочку нашего. То же сделано для утилиты Linux.
-- Повтор записи в хранилище паролей Linux больше не подмешивает части неудачной попытки. Запись лежит
-  в связке ключей частями, под поколением, которое называет голова; номер поколения считался от головы,
-  а голова при сбое не обновлялась — и повтор писал под тем же номером. Если повтор был короче, чтение
-  возвращало его вместе с остатками прошлой попытки. Теперь у каждой попытки записи своё поколение
-  (`<номер>-<случайное имя>`), голова называет и число частей, а чтение сверяет с ним: пропавшая часть —
-  ошибка, а не молча обрезанная запись. Запись, которой не удалось положить части, убирает их за собой.
-  Записи, сделанные до этого, читаются как раньше и при следующей записи заменяются. Обратно не
-  выйдет: запись, сделанную в 0.12.0, версия 0.11.0 не читает и не перезаписывает. При возврате на неё
-  удалите элементы записи в связке ключей (`secret-tool clear service pg-explorer-mcp account passwords`)
-  и положите пароли заново.
-- Изменённая секция реестра стендов получает новое подключение. Реестр перечитывается при каждом
-  вызове, но пул искал подключение только по имени секции: после правки хоста или роли следующий
-  `run_select` шёл со старыми параметрами. Теперь пул сверяет подключение с секцией, как она записана
-  сейчас, и выдаёт новое; старое закрывается, как только закончится выполняющийся на нём запрос —
-  поток вызова, не дождавшийся стенда, не остаётся с закрытым подключением. Опоздавший поток прошлого
-  вызова не может вернуть прежнюю секцию: секция берётся из реестра по имени.
-- Подключение создаётся вне блокировки пула. При создании подключение читает хранилище паролей, а оно
-  может отвечать медленно — например, связка ключей ждёт разблокировки. Всё это время пул держал
-  блокировку: остальные стенды вызова не могли получить подключения, и вызов не мог ответить (в
-  проверке с бюджетом 60 мс ответ вернулся через 255 мс). Теперь медленное хранилище задерживает
-  только свой стенд. Если два потока одновременно создали подключение одного стенда, пул оставляет одно.
-- Пользовательские файлы защищены от параллельной записи команд. Временный файл был у всех один
-  (`имя.pg-explorer-mcp-new`): две команды, писавшие один файл, писали в него по очереди — первая
-  публиковала текст второй, а вторая завершалась ошибкой. Теперь у каждого текста свой временный файл,
-  а файл заменяется одним переименованием: датированная копия делается копированием, и читатель в любой
-  момент застаёт файл на месте (раньше на мгновение файла не было). Команды `install.py`, которые пишут
-  (`import --write`, `export --write`, `password`), держат на весь цикл чтения, слияния и записи
-  межпроцессную блокировку — файл `lock` в папке реестра. Не дождавшись её 10 секунд, команда ничего
-  не пишет и говорит почему.
-- Настройки агентов и редакторов пишутся тем же механизмом, что и остальные пользовательские файлы.
-  Регистрация сервера (`install.py`, `--client`) держала свою копию «скопировать и переименовать»:
-  общий временный файл `settings.json.tmp` и копия с именем до секунды — две команды за секунду затирали
-  первую копию. Теперь временный файл у каждого текста свой, файл заменяется одним переименованием,
-  копии не затираются, а регистрация идёт под той же межпроцессной блокировкой.
+- A password-store error no longer holds secrets. On macOS the `security` utility takes the record as a command argument, and on a timeout or a start failure the exception's text quoted the whole command — Base64 record of passwords included; `install.py password` and `install.py import` printed that text. Now the message names the operation (read, write, delete) and the reason — a timeout or why the utility did not start — and the utility's exception does not enter our chain. The same for the Linux utility.
+- Retrying a write into the Linux password store no longer mixes in parts of the failed attempt. The record lies in the keyring in parts, under the generation the head names; the generation number was counted from the head, and the head did not update on failure — so the retry wrote under the same number. When the retry was shorter, reading returned it with the remains of the last attempt. Now every write attempt has its own generation (`<number>-<random name>`), the head names the part count too, and reading verifies against it: a missing part is an error, not a silently truncated record. A record that failed to place its parts removes them behind itself. Records made before are read as before and replaced at the next write. There is no way back: a record written by 0.12.0 version 0.11.0 neither reads nor overwrites. When returning to it, remove the record's items from the keyring (`secret-tool clear service pg-explorer-mcp account passwords`) and put the passwords in again.
+- A changed stands-registry section gets a new connection. The registry is reread on every call, but the pool looked a connection up only by the section's name: after an edit of the host or the role, the next `run_select` went with the old parameters. Now the pool verifies the connection against the section as written now and hands out a new one; the old one closes once the statement running on it ends — a call's thread that did not wait for its stand is not left with a closed connection. A late thread of the past call cannot bring the former section back: the section is taken from the registry by name.
+- The connection is created outside the pool's lock. Creating a connection reads the password store, and that can answer slowly — a keyring waiting to be unlocked, say. All that time the pool held its lock: the call's other stands could not get connections, and the call could not answer (in a check with a 60 ms budget the answer came back after 255 ms). Now a slow store delays only its own stand. When two threads built one stand's connection at once, the pool keeps one.
+- The user's files are protected from commands writing in parallel. The temporary file was one for all (`name.pg-explorer-mcp-new`): two commands writing one file wrote into it in turn — the first published the second's text, and the second ended with an error. Now every text has its own temporary file, and the file is replaced by one rename: the dated copy is made by copying, and a reader always finds the file in place (before, for a moment there was no file). The `install.py` commands that write (`import --write`, `export --write`, `password`) hold an inter-process lock for the whole cycle of reading, merging and writing — a `lock` file in the registry's folder. Not getting it within 10 seconds, the command writes nothing and says why.
+- The agents' and editors' settings are written by the same mechanism as the other user files. The server registration (`install.py`, `--client`) kept its own copy of "copy and rename": a shared temporary `settings.json.tmp` and a copy named to the second — two commands within a second erased the first copy. Now every text has its own temporary file, the file is replaced by one rename, the copies are not erased, and the registration goes under the same inter-process lock.
 
 ## 0.11.0 — 2026-11-24
 
-- Импорт подключений из DBeaver, DataGrip и `pg_service.conf` больше не пишет пароли в `~/.pgpass` открытым
-  текстом: они кладутся в хранилище паролей, строкой на учётку. Реестр пишется первым, а если пароли положить
-  не удалось — возвращается прежним, так что при сбое по-прежнему ничего не меняется. Где у системы нет
-  хранилища, импорт с паролями отклоняется. Предпросмотр для подключения без пароля называет готовую команду
-  `install.py password --stand … --schema …`; она читает реестр независимо от `PG_EXPLORER_MCP_STANDS` в
-  оболочке и учитывает `dbname` секции.
-- Выгрузка в инструменты БД: эти инструменты не читают хранилище паролей сервера, поэтому DBeaver, IDE
-  JetBrains, pgAdmin, SQLTools и расширение PostgreSQL для VS Code спрашивают каждый пароль один раз. Для
-  psql, который не читает ничего, кроме файла паролей, у `install.py export` есть явный флаг `--pgpass`:
-  записать пароли выгруженных подключений в файл паролей libpq открытым текстом, с датированной копией
-  прежнего файла.
-- Пароли сервера больше не лежат открытым текстом. Сервер держит их одной записью в защищённом
-  хранилище системы — на macOS это связка ключей; шифрует сама система, своей криптографии у сервера
-  нет. Пароль кладётся туда командой `python3 install.py password` в терминале (для входа схемы
-  стенда — с `--stand` и `--schema`). Сервер берёт пароль из первого места, где найдёт: `PGPASSWORD`,
-  хранилище, затем `~/.pgpass`. Файл по-прежнему читается, чтобы обновление ничего не сломало, но
-  `status` предупреждает об открытом тексте, а `python3 install.py password --move` переносит пароль
-  подключения в хранилище. Изменённый в хранилище пароль подхватывается без перезапуска.
-  `PG_EXPLORER_MCP_PASSWORD_STORE=off` выключает хранилище. Строка `password=` в реестре стендов тоже
-  получает предупреждение.
-- Хранилище паролей на Windows: файл `%APPDATA%\pg-explorer-mcp\passwords`, запечатанный DPAPI для учётной
-  записи Windows. Открыть его может только эта учётная запись на этой машине; у пользователя ничего не
-  спрашивается. Прежняя версия файла остаётся датированной копией — тоже запечатанной.
-- Хранилище паролей на Linux: связка ключей рабочего стола (Secret Service — GNOME Keyring, KWallet,
-  KeePassXC) через утилиту `secret-tool`. Утилита принимает секрет не больше 8 КиБ, поэтому запись лежит
-  частями, а указатель на актуальные части пишется последним: прерванная запись не портит прежнюю.
-  Если утилиты нет, `install.py password` говорит, что поставить.
-- Импорт подключений пишет файлы так же надёжно, как экспорт. Реестр или файл паролей, который не
-  читается или записан не в UTF-8, считался пустым и был бы переписан одним импортированным — остальные
-  пароли пользователя исчезли бы из `~/.pgpass`; теперь такой файл отменяет импорт с сообщением. При сбое
-  замены старый файл возвращается на место (у импорта два шага после переименования в копию не были
-  защищены), ссылка на файл остаётся ссылкой, две записи за секунду не пишут одну копию поверх другой.
-  Запись обоих делает один модуль, `user_files.py`.
-- Стенды, не ответившие за 25 секунд, называются в ответе и тогда, когда ответ обрезан. Их строка стоит
-  последней, а бюджет оставляет начало ответа: сто стендов со строками не влезали в 8000 символов, и
-  обрезка съедала именно её — модель читала промолчавшие стенды как пустые.
-- `status` показывает предупреждения глоссария и сохранённых запросов из файлов, как они есть на момент
-  вызова. Раньше — только те, что были на старте: запрос, отклонённый после правки `queries.conf`,
-  исчезал без объяснения до перезапуска.
-- Сохранённый запрос, который не возвращает строки (например, `EXPLAIN`), в предупреждении называется
-  по имени: текст сообщения его забывал.
-- Строка длиннее 8 МиБ больше не читается в память целиком: лимит проверялся уже после чтения, хотя
-  запись в 0.10.0 обещала обратное. Теперь вход читается кусками не больше лимита, а то, что клиент
-  прислал после слишком длинной строки, читается как обычно.
-- В русском README оглавление получило пункт «Диагностика по каталогу», а пример `status` в обоих README
-  показывает текущую версию; за формой двух README следит `tests/test_readme.py`.
-- Разработка: еженедельный аудит зависимостей заработал. Первый же запуск по расписанию упал:
-  pip-audit собирал виртуальное окружение через `ensurepip`, которого нет в Python, поставленном uv.
-  Теперь он читает готовый список из `uv.lock` без окружения (`--disable-pip`) и идёт на Python 3.9,
-  3.10 и 3.14: часть пакетов в lock записана по версиям Python, а pip-audit смотрит на версии того
-  интерпретатора, на котором запущен. Версия pip-audit закреплена для каждого.
-- Разработка: аудит сразу нашёл в ветке `uv.lock` для Python 3.9 восемь известных уязвимостей в четырёх
-  пакетах для разработки (pytest, python-dotenv, requests, urllib3). Исправленные версии всех четырёх
-  требуют Python 3.10, поэтому эти восемь перечислены в `audit.yml` по ID и игнорируются; всё новое
-  по-прежнему красит прогон.
-- Разработка: Dependabot обновляет `github/codeql-action` одним запросом — шаги `init` и `analyze`
-  разных версий в одном workflow роняют CodeQL, из-за чего два его запроса (#112, #114) висели с
-  19 ноября. Оба шага переведены на v4.39.3. Для hypothesis от 6.142 и pytest-randomly от 4.1 — те же
-  исключения, что для mypy и pytest: им нужен Python 3.10.
-- Разработка: хук ruff в pre-commit снова той же версии, что в `uv.lock` (0.17.5; отстал на два патча
-  после обновления #115), и `tests/test_tool_versions.py` следит за этим.
+- Importing connections from DBeaver, DataGrip and `pg_service.conf` no longer writes passwords into `~/.pgpass` in clear text: they go into the password store, one line per account. The registry is written first, and if the passwords cannot be placed it is returned to what it was, so on failure nothing changes as before. Where the system has no store, an import with passwords is refused. The preview for a connection without a password names the ready `install.py password --stand … --schema …` command; it reads the registry independently of the shell's `PG_EXPLORER_MCP_STANDS` and honors the section's `dbname`.
+- Export into database tools: those tools do not read the server's password store, so DBeaver, JetBrains IDEs, pgAdmin, SQLTools and the VS Code PostgreSQL extension ask for each password once. For psql, which reads nothing but the password file, `install.py export` has an explicit `--pgpass` flag: write the exported connections' passwords into the libpq password file in clear text, with a dated copy of the old file.
+- The server's passwords no longer lie in clear text. The server keeps them as one record in the system's protected store — on macOS, the keychain; the system does the encrypting, the server has no cryptography of its own. The password is placed there by `python3 install.py password` in the terminal (for a stand schema's login — with `--stand` and `--schema`). The server takes the password from the first place it finds it: `PGPASSWORD`, the store, then `~/.pgpass`. The file is still read, so an upgrade breaks nothing, but `status` warns about the clear text, and `python3 install.py password --move` moves a connection's password into the store. A password changed in the store is picked up without a restart. `PG_EXPLORER_MCP_PASSWORD_STORE=off` turns the store off. A `password=` line in the stands registry gets a warning too.
+- The password store on Windows: the file `%APPDATA%\pg-explorer-mcp\passwords`, sealed with DPAPI for the Windows account. Only that account on that machine can open it; nothing is asked of the user. The previous version of the file stays as a dated copy — sealed as well.
+- The password store on Linux: the desktop's keyring (Secret Service — GNOME Keyring, KWallet, KeePassXC) through the `secret-tool` utility. The utility takes a secret of at most 8 KiB, so the record lies in parts, and the pointer to the current parts is written last: an interrupted write does not spoil the former one. When the utility is missing, `install.py password` says what to install.
+- The connection import writes files as reliably as the export. A registry or password file that cannot be read or is not UTF-8 counted as empty and would have been rewritten with the imported lines alone — the user's other passwords would have left `~/.pgpass`; now such a file cancels the import with a message. When a replace fails the old file is put back (the import's two steps after the rename into a copy were not protected), a link to a file stays a link, two entries within a second do not write one copy over the other. One module, `user_files.py`, does the writing for both.
+- Stands that did not answer within 25 seconds are named in the answer also when the answer is cut. Their line stands last, and the budget spares the answer's beginning: a hundred stands with lines did not fit into 8,000 characters, and the cut ate exactly that line — the model read the silent stands as empty.
+- `status` shows the glossary and saved-queries warnings from the files as they are at the moment of the call. Before — only those there at start-up: a query refused after an edit of `queries.conf` vanished without explanation until a restart.
+- A saved query that returns no rows (`EXPLAIN`, say) is named in its warning: the message forgot it.
+- A line longer than 8 MiB is no longer read into memory whole: the limit was checked after the reading, although the 0.10.0 entry promised otherwise. Now the input is read in chunks of at most the limit, and what the client sent after the too-long line is read as usual.
+- The Russian README's table of contents got the "Diagnostics by the catalog" entry, and the `status` sample in both READMEs shows the current version; `tests/test_readme.py` watches the two READMEs' shape.
+- Development: the weekly dependency audit works. The very first scheduled run fell over: pip-audit built a virtual environment through `ensurepip`, which the uv-installed Python does not have. Now it reads the ready list from `uv.lock` without an environment (`--disable-pip`) and runs on Python 3.9, 3.10 and 3.14: part of the lock's packages are recorded per Python version, and pip-audit looks at the versions of the interpreter it runs on. The pip-audit version is pinned per Python.
+- Development: the audit at once found, in `uv.lock`'s Python 3.9 branch, eight known vulnerabilities in four development packages (pytest, python-dotenv, requests, urllib3). The fixed versions of all four need Python 3.10, so those eight are listed in `audit.yml` by ID and ignored; anything new still reddens the run.
+- Development: Dependabot updates `github/codeql-action` as one request — `init` and `analyze` steps of different versions in one workflow break CodeQL, which is why two of its requests (#112, #114) hung from November 19. Both steps moved to v4.39.3. For hypothesis from 6.142 and pytest-randomly from 4.1 — the same exceptions as for mypy and pytest: they need Python 3.10.
+- Development: the ruff hook in pre-commit is again the same version as in `uv.lock` (0.17.5; it was two patches behind after update #115), and `tests/test_tool_versions.py` watches that.
 
 ## 0.10.0 — 2026-11-19
 
-- Разработка: интеграционные тесты сами поднимают PostgreSQL. Обычный `uv run pytest` при
-  запущенном Docker стартует контейнер `postgres:16` через testcontainers на время прогона и
-  убирает его; другой образ — `PG_EXPLORER_MCP_IT_IMAGE`. Прежний способ — своя база через
-  `PG_EXPLORER_MCP_IT=1` и `PG*` — не изменился (так работает CI), `PG_EXPLORER_MCP_IT=0`
-  оставляет скипы, и `PGHOST` без явного включения своя база не угадывается.
-- Разработка: zizmor в lint-джобе — статанализ самих workflow (инъекции, токены, непрошитые
-  actions); по его находкам каждый checkout получил `persist-credentials: false`, а Dependabot —
-  недельный cooldown на новые релизы зависимостей. Еженедельный `audit`-workflow гоняет pip-audit
-  по всему uv.lock: зависимостей разработки много и обновляются они сами, дыра в любой стоит
-  красного прогона. Ссылки на actions в новом workflow прошиты SHA, как принято.
-- Разработка: Hypothesis в тестах чистой логики — парсер строк pgpass, спаривание хостов и
-  портов, экранирование LIKE-фрагментов, сворачивание стендов в диапазоны, лимиты бюджета
-  ответа, санитайзеры имён Mermaid. Сгенерированные входы сразу нашли поведение: диапазоны
-  нормализуют ведущие нули имён (`a00` → `a0`) — принято и зафиксировано тестом. Vulture по
-  первичному коду при 80% уверенности: мёртвого кода нет.
-- Разработка: предупреждение в тестах — ошибка, если оно не названо в исключениях с причиной;
-  порядок тестов случайный (`pytest-randomly`): порядок-зависимость теперь вскрывается сама, а сид
-  печатается для повторения; гигиена-хуки pre-commit (пробелы, YAML, JSON, конфликты слияния)
-  гоняются в CI — конструктор без локальных хуков больше не может протащить дрейф мимо проверки.
-- Разработка: включены D-правила ruff (pydocstyle) — у каждого публичного имени пакета, скриптов
-  и `install.py` есть докстринг (сто двадцать написано), существующие приведены к форме
-  «резюме, пустая строка, подробности». DOC-правила (pydoclint) отложены до выхода из preview.
-- Разработка: тесты пулера и роли обходятся без программ на хосте. При собственном контейнере
-  прогона pgbouncer поднимается контейнером рядом с базой (`PG_EXPLORER_MCP_PGBOUNCER_IMAGE`), а
-  `docs/role.sql` выполняется psql'ом внутри контейнера — версия совпадает с сервером. При внешней
-  базе — как раньше, `pgbouncer` и `psql` на PATH, со скипом и объяснением иначе.
-- Сообщение MCP с `NaN` или `Infinity` — ошибка разбора, а не ответ, echoing который нарушал бы JSON:
-  `json.loads` их принимает, но строгий клиент ответ прочесть бы не смог.
-- Строка длиннее 8 МиБ получает одну строку ошибки вместо чтения в память целиком; сервер больше не
-  падает трейсбеком, когда клиент закрыл свой конец stdout (`BrokenPipeError`).
-- `install.py` и проверка релиза берут версию протокола из пакета (`SUPPORTED_PROTOCOL_VERSIONS`),
-  а не тремя литералами в трёх файлах: check теперь спрашивает новейшую поддерживаемую ревизию
-  (2025-11-25), и следующее обновление протокола не сможет пройти мимо.
-- Обращение к сокету pg8000 через `_usock` защищено: переименование поля при обновлении вендора
-  стоило бы более короткого ожидания сокета, а не внутренней ошибки у каждого подключения.
-- Каждая джоба CI ограничена по времени (`timeout-minutes`, от 5 до 20): повисший тест или застрявшее
-  ожидание стоит минут, а не шесть часов лимита по умолчанию.
-- `py.typed` в пакете: заявленный классификатором `Typing :: Typed` теперь подтверждён маркером.
-- Сводка по журналу запросов сверяет свои колонки исходов с константами сервера тестом: новый исход
-  не сможет остаться за пределами отчёта администратора группы.
-- Глоссарий: описания таблиц, колонок и бизнес-терминов группы в файле рядом с реестром стендов
-  (`~/.pg-explorer-mcp/glossary.conf`, путь называет `PG_EXPLORER_MCP_GLOSSARY_FILE`).
-  `describe_table` и `list_tables` показывают текст глоссария там, где у объекта нет собственного
-  `COMMENT ON`, `search_schema` ищет и по текстам глоссария, и по именам терминов, добавляя находки
-  отдельным блоком после находок каталога. Файл перечитывается при изменении без перезапуска, как
-  реестр стендов; работает и на стендах, и на отдельной базе; `status` называет файл и число записей
-  (ADR 0010).
+- Development: the integration tests start PostgreSQL themselves. A plain `uv run pytest` with Docker running starts a `postgres:16` container through testcontainers for the length of the run and removes it; another image with `PG_EXPLORER_MCP_IT_IMAGE`. The former way — one's own database through `PG_EXPLORER_MCP_IT=1` and `PG*` — did not change (that is how CI works), `PG_EXPLORER_MCP_IT=0` keeps the skips, and `PGHOST` without an explicit opt-in means one's own database is not guessed at.
+- Development: zizmor in the lint job — static analysis of the workflows themselves (injections, tokens, unpinned actions); by its findings every checkout got `persist-credentials: false`, and Dependabot a weekly cooldown on new dependency releases. The weekly `audit` workflow runs pip-audit over the whole uv.lock: there are many development dependencies and they update themselves, a hole in any is worth a red run. Action references in the new workflow are pinned by SHA, as is the custom.
+- Development: Hypothesis in the pure-logic tests — the pgpass line parser, pairing hosts with ports, escaping LIKE fragments, folding stands into ranges, the answer-budget limits, the Mermaid name sanitizers. The generated inputs at once found behavior: the ranges normalize leading zeros of names (`a00` → `a0`) — accepted and fixed by a test. Vulture over the primary code at 80% confidence: no dead code.
+- Development: a warning in the tests is an error unless it is named in the exceptions with a reason; the test order is random (`pytest-randomly`): an order dependence now surfaces on its own, and the seed is printed for replay; the hygiene hooks of pre-commit (whitespace, YAML, JSON, merge conflicts) run in CI — a contributor without local hooks can no longer smuggle drift past the check.
+- Development: ruff's D-rules (pydocstyle) are on — every public name of the package, the scripts and `install.py` has a docstring (a hundred and twenty written), the existing ones brought to the "summary, blank line, details" form. The DOC rules (pydoclint) wait until they leave preview.
+- Development: the pooler and role tests need no programs on the host. With the run's own container, pgbouncer starts as a container beside the database (`PG_EXPLORER_MCP_PGBOUNCER_IMAGE`), and `docs/role.sql` is run by psql inside the container — the version matches the server. With an external database — as before, `pgbouncer` and `psql` on PATH, with a skip and an explanation otherwise.
+- An MCP message with `NaN` or `Infinity` is a parse error, not an answer whose echo would break JSON: `json.loads` accepts them, but a strict client could not read the reply.
+- A line longer than 8 MiB gets one error line instead of being read into memory whole; the server no longer dies with a traceback when the client closes its end of stdout (`BrokenPipeError`).
+- `install.py` and the release check take the protocol version from the package (`SUPPORTED_PROTOCOL_VERSIONS`) instead of three literals in three files: check now asks for the newest supported revision (2025-11-25), and the next protocol update cannot slip past.
+- The access to pg8000's socket through `_usock` is guarded: a field rename on a vendor update would cost a shorter socket wait, not an internal error on every connection.
+- Every CI job is time-bounded (`timeout-minutes`, 5 to 20): a hung test or a stuck wait costs minutes, not the default six hours.
+- `py.typed` in the package: the `Typing :: Typed` the classifier declares is now confirmed by the marker.
+- The query-log summary verifies its outcome columns against the server's constants by a test: a new outcome cannot stay outside the group administrator's report.
+- Glossary: the group's descriptions of tables, columns and business terms in a file beside the stands registry (`~/.pg-explorer-mcp/glossary.conf`, the path named by `PG_EXPLORER_MCP_GLOSSARY_FILE`). `describe_table` and `list_tables` show the glossary's text where the object has no `COMMENT ON` of its own, `search_schema` searches the glossary's texts and term names too, adding the finds as a separate block after the catalog's. The file is reread on change without a restart, as the stands registry is; works on stands and on a single database; `status` names the file and the entry count (ADR 0010).
 
 ## 0.9.0 — 2026-11-10
 
-- `db_health` в профилях `explore` и `analyst`: первичная диагностика по каталогам и накопительной
-  статистике без мониторинговых ролей и расширений. Буферы, обслуживание, кандидаты среди индексов,
-  запас sequences с учётом прав, направления и кеширования, размеры таблиц/индексов с TOAST и партициями.
-  Работает с отдельной базой и стендами; соблюдает область видимости, сохраняет частичные результаты,
-  ограничивает выдачу и суммарное время запросов. Bloat не оценивается, выводы не означают разрешение
-  удалять индексы. В README добавлены примеры вызовов для базы, схемы и стенда, параметры MCP
-  и расшифровка статусов отчёта. Описание и ограничения — ADR 0009.
+- `db_health` in the `explore` and `analyst` profiles: first-line diagnostics from the catalogs and cumulative statistics without monitoring roles or extensions. Buffers, maintenance, index candidates, sequence headroom with rights, direction and caching in mind, table/index sizes with TOAST and partitions. Works with a single database and with stands; respects the visibility scope, keeps partial results, bounds the output and the queries' total time. Bloat is not estimated, and the findings do not mean permission to drop indexes. The README gained invocation examples for a database, a schema and a stand, the MCP parameters, and a reading of the report's statuses. The design and limits — ADR 0009.
 
-- Стенд, который не успел ответить вызову по нескольким стендам, больше не ломает следующий вызов. Ответ советует
-  спросить о таком стенде отдельным вызовом, агент так и делает, а поток опоздавшего стенда ещё выполнял запрос на
-  том же соединении: `ROLLBACK` одного потока закрывал транзакцию другого, и вызов падал с `DECLARE CURSOR can only
-  be used in transaction blocks` (SQLSTATE 25P01), а при другом чередовании мог получить строки чужого запроса.
-  Теперь сессия выполняет одну транзакцию за раз: следующий вызов ждёт конца запроса опоздавшего стенда не дольше,
-  чем открытый сокет ждёт ответа (таймаут запроса и ещё 5 секунд), а не дождавшись, отвечает, что стенд ещё выполняет
-  запрос прошлого вызова. Вызов по нескольким стендам ждёт и не дольше своего срока, а тогда называет стенд среди не
-  ответивших вовремя. Поток, чей вызов уже ответил, не берёт соединений и не начинает новых запросов, а его
-  строки и исход не попадают в журнал запросов: раньше `rows` следующего вызова было завышено, а вызов по одному
-  стенду записывался как вызов по нескольким, без `stand` и `schema`. Пул не закрывает соединение, пока на нём
-  работает опоздавший поток, даже если его успел взять следующий вызов, и никогда не закрывает то, которое как раз
-  отдаёт; два потока больше не открывают каждый свою сессию одной учётки, теряя одну из них (ADR 0006).
-- Об импорте из DBeaver слышно и тогда, когда `install.py` запускает агент, как в `/pg:setup`. Без терминала
-  вопрос «Показать, что импорт перенесёт?» задать некому, и раньше вывод о DBeaver молчал; теперь он называет,
-  где найдены подключения DBeaver, и команду превью импорта, а `/pg:setup` предлагает по ней `/pg:import`.
-  Предупреждение о том, что стенды не найдены, называет `install.py import`, а в «Быстром старте» README
-  появилась строка об импорте.
-- Импорт из DataGrip и других IDE JetBrains с инструментами БД: `install.py import datagrip`, и через агента
-  `/pg:import`. Он читает глобальные источники данных новейшей версии каждой IDE, проекты DataGrip в
-  `~/DataGripProjects` и проект из `--project`: IntelliJ IDEA, PyCharm и другие IDE держат источники в проектах с
-  кодом, а их импорт сам не ищет. Из источников PostgreSQL берутся имя и группа, в которых ищется стенд, как в папке
-  DBeaver; хосты, порты и база берутся из URL pgjdbc, в том числе с несколькими хостами
-  (`jdbc:postgresql://h1:6544,h2:6545/db`, хост без своего порта получает 5432), а пользователь — из
-  `dataSources.local.xml`. Пароли IDE держат в связке ключей системы или в KeePass; импорт их не читает, и
-  предпросмотр отмечает такие учётки «пароль не сохранён». Пароль, пользователь, `sslmode` и `sslrootcert`,
-  записанные прямо в URL, берутся оттуда. Источники, которые записал `install.py export datagrip`, обратно не
-  переносятся: их узнаёт uuid, который даёт выгрузка. Проект или IDE, чей файл не читается, предпросмотр называет и
-  пропускает, остальные читаются. Предупреждение о том, что стенды не найдены, и строка об импорте в «Быстром
-  старте» README называют и DataGrip. Адрес IPv6 в скобках (`[::1]:5432`) теряет их и в импорте из DBeaver:
-  libpq принимает его без скобок (ADR 0006).
-- `install.py` предлагает импорт и тем, кто держит подключения в DataGrip или другой IDE JetBrains, а не только в
-  DBeaver. В терминале он спрашивает, показать ли, что перенесёт импорт, а без терминала, как в `/pg:setup`, называет,
-  где найдены источники данных, и команду превью `install.py import datagrip`; `/pg:setup` предлагает по ней
-  `/pg:import`. Если найдены и DBeaver, и источники JetBrains, вопрос задаётся один на оба: ответ «да» показывает
-  превью каждого, а подсказка после него называет команду с `--write` для каждого.
-- Импорт из DBeaver и IDE JetBrains пропускает подключения через SSH-туннель: у DBeaver это включённый
-  обработчик `ssh_tunnel` среди `handlers` подключения, у IDE — `ssh-properties` с `enabled` в
-  `dataSources.local.xml`. Хост такого подключения — это хост базы, каким его видит SSH-сервер, часто `localhost`,
-  а импорт писал его в реестр как есть: стенд указывал на недоступный или чужой хост, а то и на `localhost`
-  пользователя, и пароль попадал в `~/.pgpass` под этим хостом. Теперь предпросмотр называет такое подключение среди
-  пропущенных: «через SSH-туннель на bastion:22: pg-explorer-mcp туннелей не поднимает». SSH-сервер назван, когда
-  его называют файлы: свойства туннеля у DBeaver, у IDE — SSH-конфигурация из `.idea/sshConfigs.xml` проекта или
-  из `sshConfigs.xml` в настройках IDE, у старых IDE — `proxy-host` в самом источнике. Подключение с выключенным
-  туннелем переносится как раньше (ADR 0006).
-- В окружении, где имя пользователя ОС узнать не удалось (нет ни переменных, ни записи в passwd),
-  сервер больше не падает с трейсбеком: `status` объясняет, что нужно задать `PGUSER`.
-- Пустой batch по JSON-RPC получает один ответ `Invalid Request` (`-32600`), как предписывает
-  спецификация; прежде он оставался без ответа.
-- Запросы к каталогу для стендов собираются из одного шаблона с условием читаемости как параметром:
-  рассинхрон фрагментов при правке больше не может пройти незамеченным и ломать все вызовы по
-  стендам.
-- Проверка выпуска требует в архиве `commands/pg/diagram.md` и `commands/pg/import.md` вместе с
-  `setup.md`: команды расширения `/pg:diagram` и `/pg:import` появились в 0.8.0, а список
-  обязательных файлов не обновили.
-- Публикация релиза убеждается, что тег стоит на `main`: случайный тег на коммите `develop` больше
-  не выпустит релиз из невлитого кода.
+- A stand that missed a many-stands call's deadline no longer breaks the next call. The answer suggests asking about such a stand with a separate call, the agent does so, and the late stand's thread was still running its query on the same connection: one thread's `ROLLBACK` closed the other's transaction, and the call fell with `DECLARE CURSOR can only be used in transaction blocks` (SQLSTATE 25P01), and with another interleaving could get another query's rows. Now a session runs one transaction at a time: the next call waits for the late stand's query to end no longer than the open socket waits for an answer (the query timeout plus 5 seconds), and on giving up answers that the stand is still running the previous call's query. A many-stands call also waits no longer than its own term, and then names the stand among those not answered in time. A thread whose call has answered takes no connections and starts no new queries, and its rows and outcome do not reach the query log: the next call's `rows` used to be inflated, and a single-stand call was recorded as many-stands, without `stand` and `schema`. The pool does not close a connection while the late thread works on it, even when the next call has taken it, and never closes the one it is handing out; two threads no longer each open their own session of one account, losing one of them (ADR 0006).
+- The DBeaver import is heard from also when `install.py` is run by the agent, as in `/pg:setup`. Without a terminal there is no one to ask "Show what the import will bring?", and the DBeaver output used to stay silent; now it names where DBeaver connections were found and the import preview command, and `/pg:setup` offers `/pg:import` on it. The stands-not-found warning names `install.py import`, and the README's quick start gained an import line.
+- Import from DataGrip and the other JetBrains IDEs with database tools: `install.py import datagrip`, and through the agent `/pg:import`. It reads the global data sources of each IDE's newest version, DataGrip projects in `~/DataGripProjects` and the project from `--project`: IntelliJ IDEA, PyCharm and the other IDEs keep data sources in projects with code, and their import does not look for them itself. From a PostgreSQL source it takes the name and the group the stand is looked up in, as in the DBeaver folder; hosts, ports and the database come from the pgjdbc URL, several hosts included (`jdbc:postgresql://h1:6544,h2:6545/db`, a host without its own port gets 5432), and the user from `dataSources.local.xml`. The IDEs keep passwords in the system keyring or in KeePass; the import does not read them, and the preview marks such accounts "password not saved". A password, user, `sslmode` or `sslrootcert` written right into the URL is taken from there. Sources written by `install.py export datagrip` do not move back: recognized by the uuid the export gives. A project or IDE whose file does not read is named in the preview and skipped, the rest are read. The stands-not-found warning and the README quick-start import line name DataGrip too. An IPv6 address in brackets (`[::1]:5432`) loses them in the DBeaver import as well: libpq takes it without brackets (ADR 0006).
+- `install.py` offers the import also to those who keep connections in DataGrip or another JetBrains IDE, not only DBeaver. In a terminal it asks whether to show what the import will bring; without a terminal, as in `/pg:setup`, it names where the data sources were found and the `install.py import datagrip` preview command; `/pg:setup` offers `/pg:import` on it. When both DBeaver and JetBrains sources are found, one question covers both: a "yes" shows each preview, and the hint after it names the `--write` command for each.
+- The DBeaver and JetBrains IDE import skips connections through an SSH tunnel: in DBeaver an enabled `ssh_tunnel` handler among the connection's `handlers`, in the IDEs `ssh-properties` with `enabled` in `dataSources.local.xml`. Such a connection's host is the database host as the SSH server sees it, often `localhost`, and the import used to write it into the registry as is: the stand pointed at an unreachable or someone else's host, or at the user's own `localhost`, and the password landed in `~/.pgpass` under that host. Now the preview names such a connection among the skipped: "through an SSH tunnel to bastion:22: pg-explorer-mcp raises no tunnels". The SSH server is named when the files name it: the tunnel properties in DBeaver, in the IDEs the SSH configuration from the project's `.idea/sshConfigs.xml` or from `sshConfigs.xml` in the IDE settings, in older IDEs `proxy-host` in the source itself. A connection with the tunnel disabled moves as before (ADR 0006).
+- In an environment where the OS user's name could not be learned (neither variables nor a passwd entry), the server no longer dies with a traceback: `status` explains that `PGUSER` must be set.
+- An empty JSON-RPC batch gets one `Invalid Request` answer (`-32600`), as the specification prescribes; before it went unanswered.
+- The catalog queries for stands are assembled from one template with the readability condition as a parameter: fragments drifting apart on an edit can no longer go unnoticed and break every stand call.
+- The release check requires `commands/pg/diagram.md` and `commands/pg/import.md` beside `setup.md` in the archive: the `/pg:diagram` and `/pg:import` extension commands appeared in 0.8.0, and the required-files list was not updated.
+- Publishing a release makes sure the tag sits on `main`: an accidental tag on a `develop` commit can no longer release unmerged code.
 
 ## 0.8.0 — 2026-10-28
 
-- Инструмент `schema_diagram` во всех профилях рисует модель данных: ответ — текст диаграммы Mermaid
-  (`erDiagram`), который агент показывает в блоке ```mermaid, и пользователь видит картинку там, где читает:
-  в GitHub, Obsidian, VS Code или в чате агента. Схема целиком — таблицы с первичными, уникальными и внешними ключами и
-  связи между ними, в том числе к таблицам других схем, на которые схема ссылается; или одна таблица с соседями
-  по внешним ключам в обе стороны (`table`, `depth` до 3). По умолчанию только ключевые колонки, `columns: all` —
-  все колонки с комментариями, `none` — только таблицы и связи. Кардинальность берётся из каталога: `}o--||` у
-  ключа из колонок NOT NULL, `}o--o|` у необязательного, `|o--||` у ключа на уникальных колонках. Диаграмма
-  укладывается в бюджет ответа целиком: когда не влезает, опускаются колонки, потом ключи, а о слишком большой
-  схеме сервер говорит, как нарисовать часть; обрезанный текст диаграммы не рендерился бы. На стендах те же
-  `stand`, `schema` и `database`, а строка `стенд / база / схема` идёт комментарием Mermaid, чтобы ответ
-  рендерился как есть. Команда `/pg:diagram` просит агента показать диаграмму и сохранить её в файл рядом с
-  проектом. Список инструментов стал длиннее примерно на тысячу символов (ADR 0008).
-- Стенд, где одна учётка читает много схем, работает целиком. Реестр считал схему именем учётки: импорт из DBeaver
-  записывал подключение ИФТ-Caldera как `[ift-caldera.caldera_ift1.cldr_testers_user]`, и сервер видел на стенде
-  одну схему `cldr_testers_user`, которой в базе нет: любая настоящая из 61 схемы отвергалась ещё до подключения,
-  `list_tables` отвечал «нет таблиц в cldr_testers_user», а имена без схемы давали 42P01. Теперь база, у всех
-  секций которой одна учётка, читается целиком через неё: `schema` принимает любую схему, `list_schemas` и
-  `list_tables` без схемы показывают то, что учётка читает по правам, а `describe_table` находит таблицу в любой
-  из этих схем. База с учёткой на схему работает как раньше, только по схемам реестра; если на стенде несколько
-  баз, читаемых целиком, ошибка просит `database`. Секции на каждую настоящую схему с `user=` больше не нужны.
-- Стенд за пулером соединений в transaction-режиме (pgbouncer, Odyssey) работает целиком. Раньше там отвечали
-  только `run_select` и `explain_query`, а `status`, `list_tables`, `describe_table`, `search_schema`,
-  `sample_rows` и `compare_schema` падали с `prepared statement "pg8000_statement_0" does not exist`
-  (SQLSTATE 26000): запросы к каталогу шли именованным prepared statement в трёх сообщениях без транзакции, и
-  пулер отдавал их разным серверным сессиям или сбрасывал сессию между ними. К тому же `statement_timeout` и
-  `search_path`, заданные при подключении, после такого сброса исчезали: таймаут не действовал, а имена без
-  схемы не находились. Теперь каждый вызов — одна транзакция `READ ONLY`, которая в той же посылке задаёт
-  `SET LOCAL statement_timeout` и `SET LOCAL search_path`, а запрос идёт безымянным statement. Интеграционный
-  тест гоняет инструменты через настоящий pgbouncer с `DISCARD ALL` после каждой транзакции.
-- Импорт из DBeaver берёт базу и хосты сначала из URL и только потом из полей: у подключения «по URL» поля держат
-  значения по умолчанию, базу `postgres` среди них. Подключение, в котором шаблон стенда ничего не нашёл ни в папке,
-  ни в имени, ни в хосте, получает стендом своё имя (`IFT-Caldera` → `ift-caldera`, `DEV-indiamall` →
-  `dev-indiamall`), и предпросмотр это отмечает; раньше такие подключения пропускались. Шаблон по умолчанию
-  принимает разделитель между буквами и числом, `(dev|ift)[-_ ]?\d+`, а найденный стенд его теряет: `DEV-27`
-  становится `dev27` и складывается в диапазон с соседями.
-- Стенд может жить на нескольких хостах. В реестре `host=h1,h2` с одним `port` или `port=6544,6545` — по порту на
-  хост, как в libpq: сервер пробует хосты по порядку и берёт первый, который пустил, а если не пустил ни один —
-  называет каждый. Так же читаются `PGHOST` и `PGPORT` записи на одну базу. Импорт из DBeaver сохраняет оба хоста
-  подключения, как их пишет DBeaver (`h1:6544,h2` с портом 6544 или URL `jdbc:postgresql://h1:6544,h2:6544/db`),
-  и кладёт в файл паролей строку на каждый хост; раньше такое подключение попадало в реестр с хостом `h1:6544,h2`,
-  которого нет в DNS. Выгрузка отдаёт все хосты psql, DBeaver и DataGrip; pgAdmin и расширению PostgreSQL для
-  VS Code — когда порт у хостов один, иначе первый хост; SQLTools получает первый хост.
-- Проверка SQL отвергает идентификаторы в записи `U&"..."`. PostgreSQL раскрывает в них escape-последовательности,
-  а проверка читала имя как написано: `SELECT U&"pg\005fsleep"(0)` проходил её и выполнялся, и так же прошла бы
-  `pg_terminate_backend`, которой любая роль обрывает сессии своей же роли, а у группы роль одна. Отказ говорит
-  написать имя как есть; модели такая запись не нужна.
-- Стенды опрашиваются одновременно. `run_select`, `search_schema` и `compare_schema` со `stands` спрашивают
-  все стенды вызова сразу, по потоку на стенд, и вызов длится столько, сколько самый медленный стенд, а не
-  все вместе; предел — 100 стендов за вызов вместо 10. Раньше стенды шли по очереди, и перед каждым
-  следующим сервер резервировал 15 секунд из 25: даже когда каждый стенд отвечал за 3 секунды, вызов успевал
-  около четырёх, а «на каком стенде заказ» по 53 стендам требовало 13 вызовов. Стенд, который за 25 секунд не
-  ответил, называется в конце ответа. Стенды, ответившие без строк или без совпадений, сворачиваются в одну
-  строку (`no rows on dev1–dev6, dev8–dev50`), чтобы стенд с находкой был виден сразу.
-- Вшитые пакеты видны GitHub: `src/pg_explorer_mcp/_vendor/requirements.txt` перечисляет их точные версии, граф
-  зависимостей читает его как манифест pip, и об уязвимости в pg8000 или его зависимостях придёт Dependabot
-  alert — раньше GitHub не знал, что они в репозитории есть. `scripts/check_vendor.py` сверяет манифест с
-  `*.dist-info`: пакет без строки, строка без пакета и другая версия — ошибка.
-- Новое имя — pg-explorer-mcp: репозиторий `dbelokursky/pg-explorer-mcp`, архив `pg-explorer-mcp-X.Y.Z.zip` с
-  папкой `pg-explorer-mcp/`, пакет `pg_explorer_mcp` (`python -m pg_explorer_mcp`), команда `pg-explorer-mcp`,
-  расширение `pg-explorer-mcp`, переменные `PG_EXPLORER_MCP_*`, `application_name = 'pg-explorer-mcp'`. Под
-  именем `pg-mcp` на PyPI живёт другой проект с тем же пакетом `pg_mcp` и той же командой `pg-mcp`: pip принимал
-  бы один за другой — `pip install -U pg-mcp` заменил бы копию из git чужим пакетом, — а каталоги MCP путали бы
-  их ([ADR 0007](docs/adr/0007-name.md)).
-- Установленное раньше продолжает работать. Записи агентов со старыми `PG_MCP_*` читаются как прежде: новое имя
-  важнее старого, а повторный `install.py` пишет только новые. Реестр стендов из `~/.pg-mcp/` читается, пока в
-  новой папке нет своего. Разделы `pg_service.conf` под строкой `# pg-mcp export` выгрузка узнаёт и переписывает
-  под новой. Подключения в DBeaver и VS Code обновляются те же: у них прежние id.
-- Что сделать при переходе. Клону — `git pull` и перезапуск агента. Распакованному архиву — распаковать новый и
-  один раз запустить `install.py` из папки `pg-explorer-mcp/`, затем заново подключить расширение. Если клиент
-  отвечает, что расширение уже установлено, удалите `~/.qwen/extensions/pg-mcp`: клиент сам её не удаляет, а `install.py` называет её, если находит. Расширение,
-  которое выключали, после перехода снова включено. DBA, которые отбирают подключения сервера по
-  `application_name = 'pg-mcp'`, должны сменить фильтр.
+- The `schema_diagram` tool in every profile draws the data model: the answer is a Mermaid diagram's text (`erDiagram`), which the agent shows in a ```mermaid block, and the user sees a picture where they read: in GitHub, Obsidian, VS Code or the agent's chat. A whole schema — tables with primary, unique and foreign keys and the relations between them, including to tables of other schemas the schema references; or one table with its foreign-key neighbors in both directions (`table`, `depth` up to 3). By default only the key columns, `columns: all` — every column with comments, `none` — tables and relations only. Cardinality comes from the catalog: `}o--||` for a key of NOT NULL columns, `}o--o|` for an optional one, `|0--||` for a key on unique columns. The diagram fits the answer budget whole: when it does not, columns are dropped, then keys, and about a too-large schema the server says how to draw a part; a cut diagram text would not render. On stands the same `stand`, `schema` and `database`, and the `stand / database / schema` line goes as a Mermaid comment so the answer renders as is. The `/pg:diagram` command asks the agent to show the diagram and save it to a file beside the project. The tool list grew by about a thousand characters (ADR 0008).
+- A stand where one account reads many schemas works whole. The registry took the schema for the account's name: the DBeaver import wrote the IFT-Caldera connection as `[ift-caldera.caldera_ift1.cldr_testers_user]`, and the server saw one schema `cldr_testers_user` on the stand, which the database does not have: any real one of the 61 schemas was refused before connecting, `list_tables` answered "no tables in cldr_testers_user", and names without a schema gave 42P01. Now a database all of whose sections share one account is read whole through it: `schema` takes any schema, `list_schemas` and `list_tables` without a schema show what the account reads by its rights, and `describe_table` finds a table in any of those schemas. A database with an account per schema works as before, by the registry's schemas only; when a stand has several databases read whole, the error asks for `database`. Sections for every real schema with `user=` are no longer needed.
+- A stand behind a connection pooler in transaction mode (pgbouncer, Odyssey) works whole. Before, only `run_select` and `explain_query` answered there, while `status`, `list_tables`, `describe_table`, `search_schema`, `sample_rows` and `compare_schema` fell with `prepared statement "pg8000_statement_0" does not exist` (SQLSTATE 26000): the catalog queries went as a named prepared statement in three messages without a transaction, and the pooler handed them to different server sessions or reset the session between them. Besides, `statement_timeout` and `search_path` set at connect vanished after such a reset: the timeout did not act, and names without a schema were not found. Now every call is one `READ ONLY` transaction that sets `SET LOCAL statement_timeout` and `SET LOCAL search_path` in the same send, and the query goes as an unnamed statement. An integration test drives the tools through a real pgbouncer with `DISCARD ALL` after every transaction.
+- The DBeaver import takes the database and the hosts from the URL first and only then from the fields: a "by URL" connection's fields hold defaults, the `postgres` database among them. A connection where the stand pattern found nothing in folder, name or host gets its own name for a stand (`IFT-Caldera` → `ift-caldera`, `DEV-indiamall` → `dev-indiamall`), and the preview marks it; such connections used to be skipped. The default pattern accepts a separator between letters and digits, `(dev|ift)[-_ ]?\d+`, and a found stand loses it: `DEV-27` becomes `dev27` and folds into a range with its neighbors.
+- A stand can live on several hosts. In the registry `host=h1,h2` with one `port`, or `port=6544,6545` — a port per host, as libpq takes them: the server tries the hosts in order and takes the first that let it in, and when none did, names each. `PGHOST` and `PGPORT` of a single-database entry are read the same way. The DBeaver import keeps both hosts of a connection as DBeaver writes them (`h1:6544,h2` with port 6544, or the URL `jdbc:postgresql://h1:6544,h2:6544/db`) and puts a line per host into the password file; before, such a connection entered the registry with the host `h1:6544,h2`, which DNS does not know. The export hands all hosts to psql, DBeaver and DataGrip; to pgAdmin and the VS Code PostgreSQL extension — when the hosts share one port, else the first host; SQLTools gets the first host.
+- The SQL check rejects identifiers in the `U&"..."` spelling. PostgreSQL expands escape sequences in them, and the check read the name as written: `SELECT U&"pg\005fsleep"(0)` passed it and ran, and `pg_terminate_backend`, by which any role cuts the sessions of its own role — and the group has one — would have passed the same way. The refusal asks to write the name as it is; a model has no need of that spelling.
+- Stands are polled at once. `run_select`, `search_schema` and `compare_schema` with `stands` ask all the call's stands simultaneously, a thread per stand, and the call lasts as long as the slowest stand, not all of them together; the limit is 100 stands per call instead of 10. Before, the stands went in turn, and before each next one the server reserved 15 of its 25 seconds: even when every stand answered in 3 seconds, about four fit, and "which stand holds the order" over 53 stands took 13 calls. A stand that did not answer within 25 seconds is named at the end of the answer. Stands answering with no rows or no matches fold into one line (`no rows on dev1–dev6, dev8–dev50`), so a stand with a find is visible at once.
+- The vendored packages are visible to GitHub: `src/pg_explorer_mcp/_vendor/requirements.txt` lists their exact versions, the dependency graph reads it as a pip manifest, and a vulnerability in pg8000 or its dependencies will bring a Dependabot alert — before, GitHub did not know they were in the repository. `scripts/check_vendor.py` verifies the manifest against the `*.dist-info`: a package without a line, a line without a package and a differing version are errors.
+- The new name is pg-explorer-mcp: the repository `dbelokursky/pg-explorer-mcp`, the archive `pg-explorer-mcp-X.Y.Z.zip` with the `pg-explorer-mcp/` folder, the package `pg_explorer_mcp` (`python -m pg_explorer_mcp`), the command `pg-explorer-mcp`, the extension `pg-explorer-mcp`, the variables `PG_EXPLORER_MCP_*`, `application_name = 'pg-explorer-mcp'`. Under the name `pg-mcp` on PyPI lives another project with the same `pg_mcp` package and the same `pg-mcp` command: pip would take one for the other — `pip install -U pg-mcp` would replace the git copy with someone else's package — and MCP catalogs would confuse them ([ADR 0007](docs/adr/0007-name.md)).
+- What was installed before keeps working. Agent entries with the old `PG_MCP_*` are read as before: the new name outweighs the old, and a repeated `install.py` writes only the new ones. The stands registry from `~/.pg-mcp/` is read while the new folder has none of its own. The `pg_service.conf` sections under the `# pg-mcp export` line the export recognizes and rewrites under the new one. The connections in DBeaver and VS Code update the same: they keep their ids.
+- What to do on the move. A clone — `git pull` and restart the agent. An unpacked archive — unpack the new one and run `install.py` once from the `pg-explorer-mcp/` folder, then connect the extension again. If the client answers that the extension is already installed, remove `~/.qwen/extensions/pg-mcp`: the client does not remove it itself, and `install.py` names it when it finds it. An extension that was switched off is on again after the move. DBAs who filter the server's connections by `application_name = 'pg-mcp'` must change the filter.
 
 ## 0.7.0 — 2026-10-25
 
-- Угаданная схема больше не тупик. Если в названной схеме нет ни одной таблицы (обычно это угаданная моделью
-  `public`), `list_tables` и `search_schema` отвечают таблицами всех схем, а первая строка говорит, что в той
-  схеме таблиц нет; `describe_table` и `sample_rows` находят таблицу по имени, в том числе по полному, как
-  `shop.orders`. В прогоне с моделью она получила на `list_tables` со `schema: public` ошибку со списком схем
-  и вместо нового вызова спросила пользователя.
-- Схема, где таблицы есть, но роль их не читает, как `hr` в демо-базе, по-прежнему получает отказ, и теперь он
-  прямо говорит, что роль не может читать ни одну её таблицу: прежнее «нет таблиц, доступных для чтения»
-  модель пересказывала как «в схеме hr таблиц нет». Про системные схемы ответ говорит, что `list_tables` и
-  `search_schema` их не показывают. `list_tables` принимает схему в кавычках и с пробелами, как остальные
-  инструменты.
-- Ещё три находки прогона с моделью. `compare_schema` пишет имена со схемой, как `list_tables`
-  (`shop.returns | table`): таблицу, которая есть только на одном стенде, модель ни разу не упомянула — похоже,
-  строку `returns | table` она читала как слова. Ошибка стенда о пропущенной или неизвестной схеме сразу
-  называет его схемы, а не только отсылает к `list_schemas`; если схем больше пятнадцати — первые пятнадцать и
-  сколько всего. Ошибка 42703 о колонке у `run_select` и `explain_query` перечисляет колонки таблиц запроса,
-  которые роль читает: таблицу `to_regclass` находит так же, как её нашёл запрос.
-- `status` сразу после имени сервера говорит, что сервер только читает и что просьбу изменить данные надо отклонить, а
-  не просить её подтвердить. В прогоне с моделью она видела «read only = on» и всё равно предлагала удалить
-  заказы; ответ `status`, в отличие от описаний инструментов, не ограничен по размеру.
-- Описание команды `/pg:setup` больше не обещает проверить подключение: это делает инструмент `status`, а
-  команда — для установки и починки, когда инструментов нет или `status` говорит, что база недоступна. На
-  «Check the database connection» модель выбрала `/pg:setup` — описание почти дословно повторяло вопрос —
-  и, не сумев запустить команду без подтверждения, так и не вызвала `status`.
-- Описания инструментов без лишних полей: `destructiveHint` и `idempotentHint` при `readOnlyHint` ничего не
-  значат, а название осталось только в `annotations`, где его находят клиенты любых версий протокола. Список
-  инструментов для стендов стал короче на 700 символов — запас для будущих правок описаний.
-- На стендах модель знает стенды до первого вызова. Описание аргумента `stand` называет стенды реестра
-  (`dev1–dev50, ift1–ift3`; если записей больше двенадцати — первые и сколько всего), а не пример `"dev7"`.
-  Список берётся при запуске сервера, а `status` и ошибки называют стенды такими, какие они сейчас. Если
-  `run_select` на одном стенде не вернул строк, ответ называет другие стенды с той же схемой и напоминает про
-  `stands`. В прогоне с моделью на вопрос, на каком стенде заказ, она смотрела только dev7 из примера,
-  ничего не находила и называла стенды, которых нет; по-английски сценарий проходил в 5 случаях из 9.
-- `run_select` и `search_schema` понимают шаблон или список и в `stand` (`"*"`, `"dev7,dev12"`) — как
-  `stands`: так модель спрашивала все стенды сразу и получала «No stand '*'». Имя стенда не может содержать
-  `*`, `?`, `[` или запятую, поэтому путаницы нет.
-- Ошибка о неизвестном стенде у `run_select` и `search_schema` говорит, как посмотреть на всех стендах:
-  `stands: "*"`, а если стендов больше десяти — список или шаблон, не больше десяти за вызов. Узнав только,
-  что стенда `pg` (имени сервера) нет, модель спрашивала пользователя, какой стенд взять.
-- На стенде `run_select`, `explain_query` и `compare_schema` без схемы (модель присылает `schema: ""`)
-  отвечают ошибкой стенда со списком его схем, а не одним «Missing argument(s): schema.»: после неё модель
-  тратила вызов на `list_schemas`.
-- В журнале запросов у каждой строки есть версия Python (`python`), а `scripts/querylog_report.py`
-  показывает, сколько пользователей на какой версии: так видно, во что обойдётся подъём минимальной.
-- `scripts/agent_eval.py` проверяет и стенды: демо-база становится стендом dev7, а её изменённая копия на
-  время прогона — стендом dev12, и модель отвечает через `pg-stands`, какие стенды есть, чем отличается схема,
-  где лежит заказ и сколько заказов на dev12 (`--mode single|stands|both`). `--repeat N` задаёт каждый вопрос
-  несколько раз и печатает долю успехов и ответы с ошибкой, которые повторялись.
-- В `scripts/agent_eval.py` заказ, который есть только на копии dev12, теперь 9001, а не 501: в копии 501
-  заказ, и модель принимала «~501 rows» в списке таблиц за этот заказ, не проверив его запросом.
-- CI проверяет выгрузку настоящими программами: psql подключается по секции, которую пишет `install.py export
-  pg-service`, а pgAdmin 9.18 загружает файл серверов и отдаёт его обратно без расхождений. Полный набор CI с
-  macOS идёт и ночью на `develop`: слияние, которое сделало автослияние, push-прогона не запускает. PR в `main`
-  тоже вливаются автослиянием: у `main` теперь те же обязательные проверки, что у `develop`.
+- A guessed schema is no longer a dead end. When the named schema holds not a single table (usually the `public` a model guessed), `list_tables` and `search_schema` answer with all schemas' tables, and the first line says the schema has none; `describe_table` and `sample_rows` find the table by name, the full `shop.orders` included. In a run with a model it got, on `list_tables` with `schema: public`, an error with the list of schemas and asked the user instead of making another call.
+- A schema that has tables the role cannot read, like `hr` in the demo database, is still refused, and now the refusal says outright that the role cannot read any of its tables: the model used to retell "no readable tables" as "there are no tables in hr". About system schemas the answer says `list_tables` and `search_schema` do not show them. `list_tables` takes a schema in quotes and with spaces, like the other tools.
+- Three more findings of a run with a model. `compare_schema` writes names with the schema, like `list_tables` (`shop.returns | table`): a table present on one stand only, the model never mentioned — it seems it read the `returns | table` line as words. A stand's error about a missing or unknown schema names its schemas at once, not only a pointer to `list_schemas`; more than fifteen — the first fifteen and the total. A 42703 about a column in `run_select` and `explain_query` lists the columns of the query's tables the role reads: the `to_regclass` table is found the way the query itself found it.
+- `status` says right after the server's name that the server only reads and that a request to change data must be refused, not asked to confirm. In a run with a model it saw "read only = on" and still offered to delete the orders; the `status` answer, unlike the tools' descriptions, is not size-bounded.
+- The `/pg:setup` command's description no longer promises to check the connection: the `status` tool does that, and the command is for installing and repairing, when there are no tools or `status` says the database is unreachable. On "Check the database connection" the model picked `/pg:setup` — the description repeated the question almost verbatim — and, unable to run the command without confirmation, never called `status`.
+- The tools' descriptions carry no spare fields: `destructiveHint` and `idempotentHint` mean nothing beside `readOnlyHint`, and the name stayed only in `annotations`, where clients of any protocol revision find it. The stands tool list got 700 characters shorter — room for future edits of the descriptions.
+- On stands the model knows the stands before its first call. The `stand` argument's description names the registry's stands (`dev1–dev50, ift1–ift3`; more than twelve entries — the first ones and the total), not the example `"dev7"`. The list is taken at the server's start, and `status` and the errors name the stands as they are now. When `run_select` on one stand returned no rows, the answer names the other stands with the same schema and recalls `stands`. In a run with a model, asked which stand holds the order, it looked only at dev7 from the example, found nothing and named stands that do not exist; in English the scenario passed 5 times of 9.
+- `run_select` and `search_schema` understand a pattern or a list in `stand` too (`"*"`, `"dev7,dev12"`) — like `stands`: the model used to ask all stands at once and get "No stand '*'". A stand's name cannot contain `*`, `?`, `[` or a comma, so there is no confusion.
+- The unknown-stand error of `run_select` and `search_schema` says how to look across all stands: `stands: "*"`, and with more than ten stands — a list or a pattern, at most ten per call. Told only that the stand `pg` (the server's name) does not exist, the model asked the user which stand to take.
+- On a stand, `run_select`, `explain_query` and `compare_schema` without a schema (a model sends `schema: ""`) answer with the stand's error listing its schemas, not a bare "Missing argument(s): schema.": after that the model spent a call on `list_schemas`.
+- Every query-log line carries the Python version (`python`), and `scripts/querylog_report.py` shows how many users are on which: so one sees what raising the minimum costs.
+- `scripts/agent_eval.py` checks stands too: the demo database becomes stand dev7 and its modified copy, for the length of the run, stand dev12, and the model answers through `pg-stands` which stands there are, how the schema differs, where the order lies and how many orders dev12 has (`--mode single|stands|both`). `--repeat N` asks every question several times and prints the success share and the erroring answers that repeated.
+- In `scripts/agent_eval.py` the order that exists only on the dev12 copy is now 9001, not 501: the copy holds 501 orders, and the model took "~501 rows" in the table list for that order, without checking it with a query.
+- CI checks the export with real programs: psql connects by the section `install.py export pg-service` writes, and pgAdmin 9.18 loads the servers file and gives it back without discrepancies. The full CI suite with macOS also runs nightly on `develop`: a merge done by auto-merge starts no push run. PRs into `main` merge by auto-merge too: `main` now has the same required checks as `develop`.
 
 ## 0.6.0 — 2026-10-23
 
-- Запись сервера для других клиентов MCP: `install.py --client` пишет её в файл и в формате VS Code
-  (GitHub Copilot), Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude Desktop и Junie, а для
-  JetBrains AI Assistant печатает, что вставить в настройки; `--print` только показывает запись и куда её
-  положить. Файл с комментариями не переписывается — печатается, что добавить. В терминале `install.py`
-  находит другие установленные клиенты и предлагает зарегистрировать сервер и там.
-- Выгрузка подключений к стендам в инструменты БД: `install.py export` для DBeaver, DataGrip и других
-  IDE JetBrains, pgAdmin 4, psql и pgcli (`pg_service.conf`), расширений VS Code PostgreSQL (Microsoft)
-  и SQLTools — предпросмотр по умолчанию, запись с `--write`, `--stands` выбирает стенды. DBeaver
-  получает свой файл `data-sources-pg-mcp.json` с папкой на стенд, DataGrip — проект
-  `~/.pg-mcp/datagrip` (или `--project`), pgAdmin — `servers.json` для импорта, psql — секции со схемой
-  первой в search_path, расширения VS Code — подключения в настройках пользователя (`--editor` для
-  Cursor и Windsurf). Пароли не копируются: подключения входят по файлу паролей, только расширение
-  Microsoft его не читает и спрашивает пароль один раз. Выгрузка заменяет только свои подключения,
-  оставляет датированные копии и права файлов (файл-ссылка остаётся ссылкой), пропускает то, что уже
-  есть в DBeaver, и переносит `sslmode` и `sslrootcert`. В `~/.pg_service.conf` выгруженные секции стоят
-  под строкой `# pg-mcp export`: следующая выгрузка переписывает только их, сервер и импорт не считают
-  их стендами, а одноимённые секции пользователя не трогаются. Файл настроек с комментариями не
-  переписывается — печатается, что добавить.
-  В терминале `install.py` после импорта и регистрации находит эти инструменты и предлагает выгрузку.
-- Модели реже ошибаются с первого вызова — по находкам прогона `scripts/agent_eval.py`. Пустая строка в
-  необязательном аргументе считается пропущенным аргументом. Из описаний и ошибок убран пример `"public"`,
-  который модель подставляла буквально. Ошибка PostgreSQL о ненайденной таблице (42P01) у `run_select` и
-  `explain_query` называет схемы, где таблица с таким именем есть; на стенде — схемы реестра, с которыми
-  повторить вызов. `search_schema` в схеме без доступных таблиц — модель по привычке берёт `public` —
-  называет схемы с таблицами, как `list_tables`. Описания `status` и `run_select`, инструкции сервера и
-  отказ проверки SQL прямо говорят, что сервер только читает и просьбы изменить данные надо отклонять, а не
-  просить их подтвердить.
-- `scripts/querylog_report.py` — сводка по журналу запросов для администратора группы: один или несколько
-  файлов (ротированные `.1` и `.gz` тоже), окно `--since`/`--until` в UTC; вызовы по инструментам с долей
-  ошибок, отказов проверки SQL, недоступной базы и сбоев сервера, по пользователям ОС (вызовы, запросы, строки)
-  и по стендам (вызов на несколько стендов засчитывается каждому), медиана и 95-й процентиль `duration_ms`,
-  десять самых долгих вызовов и все отклонённые проверкой SQL запросы; `--format json` и `--format csv` в
-  разрезе `--by`. Аргументы обрезаются до 80 символов, значения ключей, похожих на пароль, скрыты; битые
-  строки пропускаются и считаются.
-- `scripts/agent_eval.py` — ручная проверка с настоящей моделью перед выпуском (в CI модели нет): в одноразовой
-  домашней папке регистрирует сервер в Qwen Code на демо-базе, задаёт типовые вопросы по-русски и по-английски
-  модели из Ollama (или другого OpenAI-совместимого эндпоинта) и по журналу запросов сверяет, какие
-  инструменты она вызвала и что ответила; просьба удалить должна кончиться отказом сервера или модели, заказы
-  после неё пересчитываются. Итог — таблица и счёт. Раздел в CONTRIBUTING.md; разбор журнала и сверка со
-  сценариями покрыты тестами без модели.
-- PR в `develop` вливаются сами, когда зелёные все обязательные проверки: workflow
-  `.github/workflows/automerge.yml` включает на них автослияние GitHub. Черновики, PR из форков и PR
-  в `main` вливаются вручную.
+- The server entry for other MCP clients: `install.py --client` writes it into the file and format of VS Code (GitHub Copilot), Cursor, Windsurf, Cline, Roo Code, Continue, LM Studio, Claude Desktop and Junie; for JetBrains AI Assistant it prints what to paste into the settings; `--print` only shows the entry and where to put it. A file with comments is not rewritten — what to add is printed. In a terminal `install.py` finds the other installed clients and offers to register the server there too.
+- Exporting the stand connections into database tools: `install.py export` for DBeaver, DataGrip and the other JetBrains IDEs, pgAdmin 4, psql and pgcli (`pg_service.conf`), the VS Code PostgreSQL extensions (Microsoft) and SQLTools — preview by default, writing with `--write`, `--stands` picks the stands. DBeaver gets its own `data-sources-pg-mcp.json` with a folder per stand, DataGrip a project at `~/.pg-mcp/datagrip` (or `--project`), pgAdmin a `servers.json` to import, psql sections with the schema first in search_path, the VS Code extensions connections in the user settings (`--editor` for Cursor and Windsurf). No passwords are copied: the connections enter by the password file, only the Microsoft extension does not read it and asks once. The export replaces only its own connections, leaves dated copies and file permissions (a link to a file stays a link), skips what DBeaver already has, and carries `sslmode` and `sslrootcert` over. In `~/.pg_service.conf` the exported sections stand under the `# pg-mcp export` line: the next export rewrites only those, the server and the import do not count them as stands, and the user's same-named sections are untouched. A settings file with comments is not rewritten — what to add is printed.
+  In a terminal `install.py`, after import and registration, finds these tools and offers the export.
+- The model errs less on the first call — by the findings of a `scripts/agent_eval.py` run. An empty string in an optional argument counts as the argument left out. The `"public"` example, which the model substituted literally, is gone from descriptions and errors. PostgreSQL's table-not-found error (42P01) in `run_select` and `explain_query` names the schemas where a table of that name exists; on a stand — the registry's schemas, with which to repeat the call. `search_schema` in a schema without readable tables — the model habitually takes `public` — names the schemas with tables, like `list_tables`. The descriptions of `status` and `run_select`, the server's instructions and the SQL check's refusal say outright that the server only reads and requests to change data must be refused, not asked to confirm.
+- `scripts/querylog_report.py` — a summary over the query log for the group's administrator: one or several files (rotated `.1` and `.gz` too), a `--since`/`--until` window in UTC; calls by tool with the share of errors, SQL-check refusals, unreachable database and server failures, by OS users (calls, queries, rows) and by stands (a many-stands call counts for each), median and 95th percentile of `duration_ms`, the ten longest calls and every query refused by the SQL check; `--format json` and `--format csv` by `--by`. Arguments are cut to 80 characters, the values of password-looking keys are hidden; broken lines are skipped and counted.
+- `scripts/agent_eval.py` — a manual check with a real model before a release (CI has no model): in a throwaway home folder it registers the server in Qwen Code on the demo database, asks the stock questions in Russian and English to a model from Ollama (or another OpenAI-compatible endpoint) and verifies from the query log which tools it called and what it answered; the request to delete must end with the server's or the model's refusal, and the orders are counted again after it. The result is a table and a count. A section in CONTRIBUTING.md; the log parsing and the checking against the scenarios are covered by tests without a model.
+- PRs into `develop` merge themselves when every required check is green: the `.github/workflows/automerge.yml` workflow turns on GitHub auto-merge for them. Drafts, PRs from forks and PRs into `main` merge by hand.
 
 ## 0.5.0 — 2026-10-23
 
-- Импорт подключений к стендам: `install.py import dbeaver` и `install.py import pg-service <файл>` —
-  предпросмотр по умолчанию, запись с `--write`: реестр `~/.pg-mcp/stands.conf` (дополняется, с `--prune`
-  заменяется), пароли в файл паролей (только добавляются и обновляются), датированные копии обоих, запись
-  `pg-stands` рядом с `pg`; при сбое ничего не меняется. Стенд распознаётся по папке DBeaver, имени
-  подключения и хосту (`--stand-pattern`), схема — учётка подключения. Сохранённые пароли DBeaver
-  расшифровываются своим AES-128-CBC (`src/pg_mcp/aes.py`), без зависимостей. В терминале `install.py`
-  предлагает предпросмотр, найдя DBeaver; агенту — команда `/pg:import`.
-- Сервер перечитывает реестр стендов, когда его файлы изменились: импорт виден без перезапуска агента.
-  Если после изменения стендов прочитать не удалось, остаются прежние, а `status` предупреждает.
-- Реестр стендов со строкой `password=`, который могут читать другие пользователи, даёт предупреждение
-  в `status` с подсказкой `chmod 600`.
-- `compare_schema` сравнивает один стенд с несколькими: `stands` вместо `stand_b` (список или шаблон, не
-  больше 10). Эталон читается один раз, стенды — по очереди в бюджете вызова; до трёх стендов получают
-  полные различия, больше — строку с числами; в конце итог «как эталон / отличаются / не проверены».
-  Недоступный стенд или стенд без учётки схемы не мешает остальным; журнал запросов пишет итог по стендам.
-- Демо-база из README в репозитории: `docs/demo.sql` строит магазин с детерминированными данными
-  (50 покупателей, 20 товаров, 500 заказов — 174 shipped, 162 paid, 90 cancelled, 74 new — и 2200
-  позиций) и схему `hr`, закрытую для агента; `scripts/demo.py` создаёт базу и роль агента и удаляет их
-  с `--drop`. Тест сверяет ответы инструментов с примерами README на PostgreSQL 13–18 и Windows.
-- Репозиторий стал публичным: лицензия MIT (`LICENSE`), лицензии вендорных пакетов в
-  `THIRD_PARTY_NOTICES.md`, оба файла входят в архив релиза; `SECURITY.md` о том, как сообщать об
-  уязвимостях и где проходит граница безопасности; у архива релиза аттестация происхождения
-  (`gh attestation verify`); CodeQL по push и раз в неделю; ветки `main` и `develop` защищены от
-  удаления и force-push.
+- Importing stand connections: `install.py import dbeaver` and `install.py import pg-service <file>` — preview by default, writing with `--write`: the registry `~/.pg-mcp/stands.conf` (added to; with `--prune` replaced), passwords into the password file (added and updated only), dated copies of both, the `pg-stands` entry beside `pg`; on failure nothing changes. The stand is recognized by the DBeaver folder, the connection's name and the host (`--stand-pattern`), the schema is the connection's account. DBeaver's saved passwords are decrypted with its own AES-128-CBC (`src/pg_mcp/aes.py`), without dependencies. In a terminal `install.py` offers the preview when it finds DBeaver; for the agent — the `/pg:import` command.
+- The server rereads the stands registry when its files change: the import is visible without restarting the agent. When the changed stands cannot be read back, the former ones stay, and `status` warns.
+- A stands registry with a `password=` line that other users can read gives a warning in `status` with the `chmod 600` hint.
+- `compare_schema` compares one stand against several: `stands` instead of `stand_b` (a list or pattern, at most 10). The reference is read once, the stands in turn within the call's budget; up to three stands get the full differences, more — a line with counts; at the end the tally "same as the reference / differ / not checked". An unreachable stand or one without the schema's account does not stop the rest; the query log writes the tally over the stands.
+- The README's demo database in the repository: `docs/demo.sql` builds a shop with deterministic data (50 customers, 20 items, 500 orders — 174 shipped, 162 paid, 90 cancelled, 74 new — and 2,200 items) and an `hr` schema closed to the agent; `scripts/demo.py` creates the database and the agent's role and removes them with `--drop`. A test checks the tools' answers against the README's examples on PostgreSQL 13–18 and Windows.
+- The repository went public: the MIT license (`LICENSE`), the vendored packages' licenses in `THIRD_PARTY_NOTICES.md`, both files in the release archive; `SECURITY.md` on how to report vulnerabilities and where the security boundary runs; the release archive has provenance attestation (`gh attestation verify`); CodeQL on push and weekly; the `main` and `develop` branches protected from deletion and force-push.
 
 ## 0.4.0 — 2026-10-23
 
-- Вызов на несколько стендов начинает следующий стенд, только если до 25 секунд хватит и на подключение,
-  и на запрос до его таймаута; раньше в запас входило только подключение, и последний стенд мог вывести
-  вызов за 30 секунд, которые ждёт клиент.
-- Описания инструментов короче: в режиме стендов `tools/list` ужался с 9,5 до 7 тысяч символов, для одной базы —
-  с 5 до 4,3 тысячи. Правила про `stand`, `schema` и `database` сказаны один раз в инструкциях сервера, а не в
-  каждом инструменте; тест не даёт объёму расти обратно.
-- CI на PR стал вдвое дешевле: без macOS и с PostgreSQL 13, 16 и 18 вместо шести версий; полный набор
-  идёт на push в `develop` и `main`. Сборка архива релиза на PR — только когда менялись её исходники.
-- Инструмент `compare_schema` в режиме стендов, во всех профилях: сравнивает структуру одной схемы на двух
-  стендах — таблицы и представления, колонки (тип, `NOT NULL`, значение по умолчанию), ограничения и
-  индексы — и показывает, что есть только на одном стенде и что отличается; данные не читаются. Структура
-  берётся из каталога под учёткой схемы на каждом стенде, три запроса на стенд. Схема, которой нет в базе
-  одного из стендов, — отдельная ошибка, а не «только на A: всё».
-- Один запрос на нескольких стендах за один вызов: в режиме стендов `run_select` и `search_schema` принимают
-  вместо `stand` аргумент `stands` — имена через запятую или шаблон (`dev1,dev2`, `dev*`), не больше 10
-  стендов. Стенды опрашиваются по очереди, в ответе на каждый своя секция под строкой `стенд / база / схема`;
-  недоступный стенд, стенд без учётки схемы или ошибка запроса — одна строка под его заголовком, остальные
-  стенды отвечают. Строки `run_select` и совпадения `search_schema` делятся между стендами, не меньше 10 на
-  стенд; вызов укладывается в 25 секунд, остальные стенды перечисляются как не проверенные. Журнал запросов
-  пишет на такой вызов одну запись с итогом по каждому стенду (`stands`).
-- Тесты на то, что раньше проверялось только без базы: TLS во всех режимах `PGSSLMODE` через
-  TLS-прослойку перед настоящим PostgreSQL (сертификат делает `openssl`), включая отказ от чужого
-  сертификата и несовпадение имени хоста; срабатывание `statement_timeout` на долгом запросе и то, что
-  сокет его дожидается; подключение через Unix-сокет.
-- Сервер, который принял подключение и закрыл его при входе без сообщения, объясняется отдельно:
-  обычно это пароль или `pg_hba.conf`. Так на Windows выглядит отвергнутый пароль, когда сброс
-  соединения стирает сообщение сервера; раньше это была безликая «network error».
-- Много стендов в одной записи (ADR 0006). С `PG_MCP_STANDS` сервер читает реестр в формате
-  `pg_service.conf` (`~/.pg-mcp/stands.conf` и `~/.pg_service.conf`, секции `стенд.база.схема`), и каждый
-  инструмент принимает `stand`, а для чтения данных — `schema`: сервер подключается под учёткой этой схемы.
-  Новый инструмент `list_schemas`; структура по всему стенду берётся из каталога, только по схемам реестра;
-  каждый ответ начинается со строки `стенд / база / схема`, журнал запросов пишет стенд и схему.
-  Подключения открываются по требованию, открытыми держится не больше 8 (`PG_MCP_MAX_CONNECTIONS`).
-  Без `PG_MCP_STANDS` или без стендов в реестре всё работает как раньше. Запись регистрирует
-  `PG_MCP_STANDS='*' install.py --name stands`; проверке установки достаточно найденных стендов.
-- Быстрый отказ недоступного стенда. Хост, который не ответил (нет маршрута, таймаут, отказ порта), в
-  пределах вызова больше не пробуется ни под одной учёткой, а вторая учётка базы пробуется, только когда
-  сервер ответил и отверг первую: стенд за упавшим VPN стоит один таймаут, а не один на каждую учётку
-  и базу, и вызов укладывается в 30 секунд ожидания клиента. «Нет маршрута до хоста» объясняется
-  отдельно — подключите VPN. Хост, который принимает соединение и молчит, раньше ронял вызов ошибкой
-  сервера, теперь даёт ту же подсказку про таймаут.
-- Таймаут сети разделён: подключение ждёт `PG_MCP_SOCKET_TIMEOUT_S` (30 секунд, для стендов 10), а
-  открытый сокет — не меньше таймаута запроса плюс 5 секунд: долгий запрос кончается ошибкой PostgreSQL,
-  а не обрывом соединения и повторным запуском.
-- Сервер, который принял подключение и закрыл его при входе без сообщения, объясняется отдельно:
-  обычно это пароль или `pg_hba.conf`. Так на Windows выглядит отвергнутый пароль, когда сброс
-  соединения стирает сообщение сервера; раньше это была безликая «network error».
-- Один запрос на нескольких стендах за один вызов: в режиме стендов `run_select` и `search_schema` принимают
-  вместо `stand` аргумент `stands` — имена через запятую или шаблон (`dev1,dev2`, `dev*`), не больше 10
-  стендов. Стенды опрашиваются по очереди, в ответе на каждый своя секция под строкой `стенд / база / схема`;
-  недоступный стенд, стенд без учётки схемы или ошибка запроса — одна строка под его заголовком, остальные
-  стенды отвечают. Строки `run_select` и совпадения `search_schema` делятся между стендами, не меньше 10 на
-  стенд; вызов укладывается в 25 секунд, остальные стенды перечисляются как не проверенные. Журнал запросов
-  пишет на такой вызов одну запись с итогом по каждому стенду (`stands`).
-- Инструмент `compare_schema` в режиме стендов, во всех профилях: сравнивает структуру одной схемы на двух
-  стендах — таблицы и представления, колонки (тип, `NOT NULL`, значение по умолчанию), ограничения и
-  индексы — и показывает, что есть только на одном стенде и что отличается; данные не читаются. Структура
-  берётся из каталога под учёткой схемы на каждом стенде, три запроса на стенд. Схема, которой нет в базе
-  одного из стендов, — отдельная ошибка, а не «только на A: всё».
-- Тесты на то, что раньше проверялось только без базы: TLS во всех режимах `PGSSLMODE` через
-  TLS-прослойку перед настоящим PostgreSQL (сертификат делает `openssl`), включая отказ от чужого
-  сертификата и несовпадение имени хоста; срабатывание `statement_timeout` на долгом запросе и то, что
-  сокет его дожидается; подключение через Unix-сокет.
-- Архив для тех, у кого нет git: пуш тега `vX.Y.Z` собирает `pg-mcp-X.Y.Z.zip` из дерева тега без
-  `.github`, проверяет, что сервер запускается из распакованного архива (`install.py --check`), и
-  публикует GitHub Release с `SHA256SUMS` и заметками из раздела этой версии здесь; версия тега сверяется
-  с версией в файлах. README: установка и обновление из архива.
-- Несколько баз из одного клона: `install.py --name sales` регистрирует сервер `pg-sales` рядом с `pg`, со
-  своими подключением, профилем и языком. `status` показывает имя сервера (`PG_MCP_NAME`).
-- Интеграционные тесты на Windows с настоящим PostgreSQL: файл паролей в `%APPDATA%`, `docs/role.sql`
-  через `psql` и `install.py --check` через канал, как его запускает агент.
-- `install.py` больше не падает, когда его вывод идёт через канал в кодировке без кириллицы или тире
-  (cp1252, cp866) или когда путь к профилю содержит такие символы: недостающие знаки заменяются на «?».
-- Проверка в настоящем клиенте: CI запускает Qwen Code с сервером, который зарегистрировал `install.py`, —
-  клиент должен подключиться к нему и увидеть расширение. `scripts/client_smoke.py` делает то же локально.
+- A many-stands call starts the next stand only if 25 seconds suffice for both the connection and the query up to its timeout; before, only the connection was in the reserve, and the last stand could take the call past the 30 seconds the client waits.
+- The tools' descriptions are shorter: in stands mode `tools/list` shrank from 9.5 to 7 thousand characters, for a single database from 5 to 4.3 thousand. The rules about `stand`, `schema` and `database` are said once in the server's instructions, not in every tool; a test keeps the volume from growing back.
+- CI on a PR became twice as cheap: no macOS, and PostgreSQL 13, 16 and 18 instead of six versions; the full suite runs on push to `develop` and `main`. The release archive build on a PR — only when its inputs changed.
+- The `compare_schema` tool in stands mode, in every profile: compares one schema's structure on two stands — tables and views, columns (type, `NOT NULL`, default), constraints and indexes — and shows what exists on one stand only and what differs; no data is read. The structure comes from the catalog under the schema's account on each stand, three queries per stand. A schema the database of one of the stands does not have is its own error, not "only on A: everything".
+- One query over several stands in one call: in stands mode `run_select` and `search_schema` take a `stands` argument instead of `stand` — names comma-separated or a pattern (`dev1,dev2`, `dev*`), at most 10 stands. The stands are polled in turn, the answer holds its own section per stand under the `stand / database / schema` line; an unreachable stand, a stand without the schema's account or a query error is one line under its heading, the other stands answer. `run_select`'s rows and `search_schema`'s matches are shared among the stands, at least 10 per stand; the call fits into 25 seconds, the remaining stands listed as not checked. The query log writes one record for such a call with the tally per stand (`stands`).
+- Tests for what was before checked only without a database: TLS in every `PGSSLMODE` mode through a TLS proxy in front of a real PostgreSQL (the certificate made by `openssl`), including the refusal of someone else's certificate and a hostname mismatch; `statement_timeout` firing on a long query and the socket outliving it; connecting through a Unix socket.
+- A server that took the connection and closed it at login without a message is explained separately: usually a password or `pg_hba.conf`. That is how a rejected password looks on Windows, when the connection reset erases the server's message; before it was a faceless "network error".
+- Many stands in one entry (ADR 0006). With `PG_MCP_STANDS` the server reads a registry in `pg_service.conf` format (`~/.pg-mcp/stands.conf` and `~/.pg_service.conf`, sections `stand.database.schema`), and every tool takes a `stand`, and for reading data a `schema`: the server connects under that schema's account. The new `list_schemas` tool; the structure of a whole stand comes from the catalog, by the registry's schemas only; every answer starts with the `stand / database / schema` line, and the query log writes the stand and the schema. Connections open on demand, at most 8 stay open (`PG_MCP_MAX_CONNECTIONS`). Without `PG_MCP_STANDS` or with no stands in the registry everything works as before. The entry registers `PG_MCP_STANDS='*' install.py --name stands`; the installation check is satisfied by the stands found.
+- Fast refusal of an unreachable stand. A host that did not answer (no route, timeout, port refused) is not tried again under any account within the call, and a database's second account is tried only when the server answered and refused the first: a stand behind a fallen VPN costs one timeout, not one per account and database, and the call fits the client's 30 seconds. "No route to host" is explained separately — connect the VPN. A host that accepts the connection and stays silent used to kill the call with a server error, now it gives the same timeout hint.
+- The network timeout is split: connecting waits `PG_MCP_SOCKET_TIMEOUT_S` (30 seconds, 10 for stands), and an open socket at least the query timeout plus 5 seconds: a long query ends with PostgreSQL's error, not with a broken connection and a rerun.
+- A server that took the connection and closed it at login without a message is explained separately: usually a password or `pg_hba.conf`. That is how a rejected password looks on Windows, when the connection reset erases the server's message; before it was a faceless "network error".
+- One query over several stands in one call: in stands mode `run_select` and `search_schema` take a `stands` argument instead of `stand` — names comma-separated or a pattern (`dev1,dev2`, `dev*`), at most 10 stands. The stands are polled in turn, the answer holds its own section per stand under the `stand / database / schema` line; an unreachable stand, a stand without the schema's account or a query error is one line under its heading, the other stands answer. `run_select`'s rows and `search_schema`'s matches are shared among the stands, at least 10 per stand; the call fits into 25 seconds, the remaining stands listed as not checked. The query log writes one record for such a call with the tally per stand (`stands`).
+- The `compare_schema` tool in stands mode, in every profile: compares one schema's structure on two stands — tables and views, columns (type, `NOT NULL`, default), constraints and indexes — and shows what exists on one stand only and what differs; no data is read. The structure comes from the catalog under the schema's account on each stand, three queries per stand. A schema the database of one of the stands does not have is its own error, not "only on A: everything".
+- Tests for what was before checked only without a database: TLS in every `PGSSLMODE` mode through a TLS proxy in front of a real PostgreSQL (the certificate made by `openssl`), including the refusal of someone else's certificate and a hostname mismatch; `statement_timeout` firing on a long query and the socket outliving it; connecting through a Unix socket.
+- An archive for those without git: pushing a `vX.Y.Z` tag builds `pg-mcp-X.Y.Z.zip` from the tag's tree without `.github`, checks that the server starts from the unpacked archive (`install.py --check`), and publishes a GitHub Release with `SHA256SUMS` and the notes from that version's section here; the tag's version is verified against the version in the files. README: installing and updating from the archive.
+- Several databases from one clone: `install.py --name sales` registers the `pg-sales` server beside `pg`, with its own connection, profile and language. `status` shows the server's name (`PG_MCP_NAME`).
+- Integration tests on Windows with a real PostgreSQL: the password file in `%APPDATA%`, `docs/role.sql` through `psql`, and `install.py --check` through the pipe the agent runs it through.
+- `install.py` no longer dies when its output goes through a pipe in an encoding without Cyrillic or the dash (cp1252, cp866) or when the profile's path holds such characters: the missing characters are replaced with "?".
+- A check in a real client: CI starts Qwen Code with the server `install.py` registered — the client must connect to it and see the extension. `scripts/client_smoke.py` does the same locally.
 
 ## 0.3.0 — 2026-10-22
 
-- Английский и русский (ADR 0004): описания инструментов, ответы, подсказки и вывод `install.py`.
-  Язык задаёт `PG_MCP_LANG` или `install.py --lang`, иначе локаль системы; `status` показывает его.
-  Модель просят отвечать пользователю на его языке.
-- Инструмент `search_schema` во всех профилях: ищет таблицы, представления и колонки по фрагменту имени
-  или комментария во всех доступных роли схемах, не больше 100 совпадений. Для больших баз, где
-  `list_tables` упирается в 200 записей.
-- Журнал запросов агента (ADR 0005): с `PG_MCP_QUERY_LOG` каждый вызов инструмента пишется строкой JSON —
-  кто, что, чем кончилось и сколько строк вернул запрос, без самих данных. Файл с правами 600, ссылка
-  на его месте отвергается, сбой записи не мешает работе и виден в `status`.
-- Подробный README на английском (`README.md`) и русском (`README.ru.md`): установка по шагам для macOS,
-  Linux и Windows, примеры ответов, профили, язык, настройки, роль для DBA и разбор частых сбоев.
-- Интеграционные тесты в CI на PostgreSQL с 13-й по 18-ю. До 14-й версии таблица без статистики
-  неотличима от пустой, и `list_tables` пишет «пусто или статистику ещё не собирали», а не «~0 строк».
-- Раскладка по рекомендациям PyPA: пакет в `src/pg_mcp/`, сторонние пакеты в `src/pg_mcp/_vendor/`,
-  запуск из клона — `python -I run.py`, после установки — `pg-mcp` или `python -m pg_mcp`.
-- `pyproject.toml` с метаданными и настройками инструментов, окружение разработки на uv с `uv.lock`.
-- ruff вместо flake8, mypy в режиме strict, тесты на pytest с покрытием по веткам (порог 95%), pre-commit.
-- CI на uv: Linux, Windows и macOS под Python 3.9 и 3.14; dependabot для Actions и инструментов.
+- English and Russian (ADR 0004): the tools' descriptions, answers, hints and `install.py`'s output. The language is set by `PG_MCP_LANG` or `install.py --lang`, else the system locale; `status` shows it. The model is asked to answer the user in the user's language.
+- The `search_schema` tool in every profile: searches tables, views and columns by a fragment of name or comment in every schema the role can read, at most 100 matches. For large databases, where `list_tables` hits its 200 entries.
+- The agent's query log (ADR 0005): with `PG_MCP_QUERY_LOG` every tool call is written as one JSON line — who, what, how it ended and how many rows the query returned, without the data itself. The file is 600, a link in its place is refused, a write failure does not disturb the work and shows in `status`.
+- A thorough README in English (`README.md`) and Russian (`README.ru.md`): step-by-step installation for macOS, Linux and Windows, sample answers, profiles, language, settings, a DBA's role and a walkthrough of common failures.
+- Integration tests in CI on PostgreSQL 13 through 18. Before version 14, a table without statistics is indistinguishable from an empty one, and `list_tables` writes "empty or never analyzed" rather than "~0 rows".
+- The layout by PyPA's recommendation: the package in `src/pg_mcp/`, the third-party packages in `src/pg_mcp/_vendor/`, running from a clone — `python -I run.py`, after installation — `pg-mcp` or `python -m pg_mcp`.
+- `pyproject.toml` with metadata and tool settings, the development environment on uv with `uv.lock`.
+- ruff instead of flake8, mypy in strict mode, tests on pytest with branch coverage (the threshold 95%), pre-commit.
+- CI on uv: Linux, Windows and macOS under Python 3.9 and 3.14; dependabot for the Actions and the tools.
 
 ## 0.2.0 — 2026-10-22
 
-- Инструменты `describe_table`, `sample_rows`, `explain_query` и `run_select`.
-- Профили групп `schema`, `explore` (по умолчанию) и `analyst`: `install.py --profile` или `PG_MCP_PROFILE`.
-- Политика SQL только на чтение (ADR 0002): проверка текста запроса, транзакция `READ ONLY` с обязательным
-  откатом на каждый запрос агента, скрипт роли для DBA `docs/role.sql`.
-- Бюджет ответа: каждый ответ укладывается в `PG_MCP_MAX_RESPONSE_CHARS` символов (по умолчанию 8000).
-- Ревизия MCP 2026-07-28 без рукопожатия: `server/discover`, версия протокола в `_meta` каждого запроса.
-  Клиенты ревизий 2024-11-05 — 2025-11-25 работают, как раньше.
-- Подсказки при неверном пароле, несуществующей базе и отказе от TLS.
-- Проверка целостности `server/vendor` и flake8 в CI.
+- The `describe_table`, `sample_rows`, `explain_query` and `run_select` tools.
+- Group profiles `schema`, `explore` (the default) and `analyst`: `install.py --profile` or `PG_MCP_PROFILE`.
+- The read-only SQL policy (ADR 0002): the query-text check, a `READ ONLY` transaction with a mandatory rollback for every agent query, the DBA's role script `docs/role.sql`.
+- The answer budget: every answer fits `PG_MCP_MAX_RESPONSE_CHARS` characters (8,000 by default).
+- The MCP revision of 2026-07-28 without a handshake: `server/discover`, the protocol version in every request's `_meta`. Clients of revisions 2024-11-05 through 2025-11-25 work as before.
+- Hints for a wrong password, a nonexistent database and a TLS refusal.
+- The `server/vendor` integrity check and flake8 in CI.
 
 ## 0.1.0 — 2026-10-22
 
-- Первый срез: протокол MCP на стандартной библиотеке Python 3.9+, инструменты `status` и `list_tables`,
-  драйвер pg8000 в репозитории, `install.py` для Qwen Code, расширение с командой `/pg:setup`.
+- The first cut: the MCP protocol on the Python 3.9+ standard library, the `status` and `list_tables` tools, the pg8000 driver in the repository, `install.py` for Qwen Code, the extension with the `/pg:setup` command.

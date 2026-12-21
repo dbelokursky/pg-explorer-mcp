@@ -1,36 +1,27 @@
-# ADR 0015. Python 3.11 как минимум
+# ADR 0015. Python 3.11 as the minimum
 
 Status: accepted, 2026-12-20. Supersedes ADR 0013.
 
 ## Context
 
-- Python 3.9 не получает security-релизов с октября 2025 — полтора года на момент решения.
-- Цена удержания называлась ADR 0003 и росла: vendored scramp держался на 1.4.6, 12 hardening-релизов
-  позади upstream (1.4.7+ требует Python ≥3.10, 1.5.0 — ≥3.11, и именно её пинит pg8000); mypy ниже 2,
-  pytest ниже 9, hypothesis и pytest-randomly на последних 3.9-версиях; uv.lock держал 3.9-ветку ради
-  них, и недельный аудит игнорировал PYSEC-2026-1845 — дыру pytest 8.4.2, для которой на 3.9 нет фикса.
-- Триггер ADR 0013 (выпуск 1.0.0 или новые Command Line Tools) не наступил. Владелец решил не ждать:
-  заморозка стоит каждый квартал, а её причины — обстоятельства установки у меньшинства пользователей.
+- Python 3.9 has had no security release since October 2025 — a year and a half at the moment of the decision.
+- The price of keeping it was named by ADR 0003 and kept growing: the vendored scramp held at 1.4.6, 12 hardening releases behind upstream (1.4.7+ needs Python ≥3.10, 1.5.0 ≥3.11, and 1.5.0 is exactly what pg8000 pins); mypy below 2, pytest below 9, hypothesis and pytest-randomly on their last 3.9 versions; uv.lock carried a 3.9 branch for their sake, and the weekly audit ignored PYSEC-2026-1845 — a hole in pytest 8.4.2 with no fix on 3.9.
+- The trigger of ADR 0013 (the 1.0.0 release, or new Command Line Tools) had not come. The owner decided not to wait: the freeze costs something every quarter, and its reasons are the installation circumstances of a minority of users.
 
 ## Decision
 
-- `requires-python = ">=3.11"`. 3.10 не рассматривалась: она сама без security-поддержки с октября 2026.
-- scramp — 1.5.0, версия, которую пинит pg8000; mypy 2, pytest 9 и остальные инструменты разработки —
-  актуальные; ignore-лист аудита пуст, 3.9-ветка uv.lock исчезла вместе с полом.
-- Компромиссы с меткой `# 3.9: ADR 0013` сняты все: ADR 0013 закрывается этим решением.
+- `requires-python = ">=3.11"`. 3.10 was not considered: it is itself without security support since October 2026.
+- scramp is 1.5.0, the version pg8000 pins; mypy 2, pytest 9 and the other development tools are current; the audit's ignore list is empty, and the 3.9 branch of uv.lock went with the floor.
+- Every compromise tagged `# 3.9: ADR 0013` is resolved: ADR 0013 closes with this decision.
 
 ## Alternatives considered
 
-- **3.10.** Полу-мера: сама EOL, а scramp 1.5.0 всё равно недостижим.
-- **Ждать 1.0.0 по ADR 0013.** Дата не известна никому; заморозка инструментов и дыра в аудите
-  сопровождали бы каждый день ожидания.
-- **Остаться на 3.9.** Цена растёт, перечень игнорируемых дыр — тоже.
+- **3.10.** A half-measure: itself EOL, and scramp 1.5.0 still out of reach.
+- **Wait for 1.0.0 by ADR 0013.** The date is known to nobody; the frozen tools and the audit hole would accompany every day of the waiting.
+- **Stay on 3.9.** The price grows, and so does the list of ignored holes.
 
 ## Consequences
 
-- Пользователю без Python 3.11 — macOS с одними Command Line Tools, старый Linux — придётся поставить
-  Python до первого `python3 install.py`: шаг, от которого берёг ADR 0001. README говорит об этом
-  первым шагом установки.
-- Выпуски до этого ADR работают на 3.9 как работали; первый выпуск с ADR 0015 — нет. Об этом говорит
-  CHANGELOG выпуска.
-- Код может пользоваться 3.11: `X | Y` на исполнении, `match`, `dataclass(slots=True)`.
+- A user without Python 3.11 — macOS with Command Line Tools alone, an old Linux — has to install Python before the first `python3 install.py`: the step ADR 0001 existed to spare them. The README's first installation step says so.
+- Releases before this ADR work on 3.9 as they did; the first release with ADR 0015 does not. The release's CHANGELOG entry says so.
+- The code may use what 3.11 has: `X | Y` at runtime, `match`, `dataclass(slots=True)`.
