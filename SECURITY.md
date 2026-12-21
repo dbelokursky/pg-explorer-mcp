@@ -1,7 +1,5 @@
 # Security
 
-[Русский ниже](#безопасность)
-
 ## Reporting a vulnerability
 
 Report it privately through
@@ -17,7 +15,7 @@ The latest release on the [Releases page](https://github.com/dbelokursky/pg-expl
 ## What the server guarantees, and in which order
 
 pg-explorer-mcp gives an agent read-only access to PostgreSQL. Three layers keep it read-only, and they are
-meant to hold in this order ([ADR 0002](docs/adr/0002-read-only-sql-policy.md), in Russian):
+meant to hold in this order ([ADR 0002](docs/adr/0002-read-only-sql-policy.md)):
 
 1. **The privileges of the PostgreSQL role.** This is the security boundary. The role the agent
    connects as should have `SELECT` on the schemas it needs and nothing else; `docs/role.sql` makes
@@ -42,17 +40,3 @@ A report that gets past layer 3 alone is worth sending; one that gets past layer
   password in clear text. The server never asks for a password, and `install.py` never copies `PGPASSWORD` into the
   agent settings. The import from DBeaver reads DBeaver's own saved passwords and puts them into the store; only
   `export --pgpass` writes a password file, in clear, because psql reads no other store.
-
-## Безопасность
-
-Об уязвимости сообщайте приватно через
-[GitHub Security Advisories](https://github.com/dbelokursky/pg-explorer-mcp/security/advisories/new), не в
-открытом issue: что сервер можно заставить сделать и каким запросом или вызовом. Поддерживается
-последний выпуск и ветка `develop`.
-
-Границы безопасности, по порядку надёжности: права роли PostgreSQL (это и есть граница — `docs/role.sql`
-делает роль только с `SELECT`), сессия только на чтение с таймаутом запроса, проверка текста запроса в
-`run_select` ([ADR 0002](docs/adr/0002-read-only-sql-policy.md)). Журнал запросов — не аудит
-([ADR 0005](docs/adr/0005-query-log.md)); ответы инструментов попадают в контекст модели; пароли живут в
-хранилище системы ([ADR 0012](docs/adr/0012-password-store.md)), а `~/.pgpass`, если он есть, работает —
-`status` предупреждает, что держит пароль открытым текстом.

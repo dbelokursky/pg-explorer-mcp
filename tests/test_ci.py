@@ -92,7 +92,7 @@ def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -
     filters = text("release.yml").split("    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
     paths = re.findall(r"^      - (\S+)$", filters, flags=re.MULTILINE)
     assert paths, "release.yml filters its pull requests by no path: the paragraph says why it does"
-    release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Выпуск\n", 1)[1]
+    release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Release\n", 1)[1]
     assert [path for path in paths if path not in release] == []
 
 
