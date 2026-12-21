@@ -18,7 +18,7 @@ does today without breaking the main rule: a clone of the repository runs on bar
 | Environment | uv with `uv.lock`, `.python-version` = 3.11 | reproducible tool versions; development runs on the oldest Python the server asks of its users (ADR 0015) |
 | Build | `uv_build` | needed so that uv installs the project into the environment in editable mode; the wheel and the sdist go to PyPI with every tag (ADR 0016) |
 | Linter and formatter | ruff | replaces flake8, isort, black, pyupgrade and bandit with one fast tool |
-| Types | mypy in strict mode | ниже 2 держался ради 3.9 (ADR 0013); пол ушёл — пин ушёл |
+| Types | mypy in strict mode | held below 2 for 3.9 (ADR 0013); the floor went, the pin went with it |
 | Tests | pytest, fixtures, `parametrize`, the `integration` marker | the de facto standard; each SQL check case is a separate named test |
 | Coverage | branch coverage, 95% threshold | a drop in coverage shows up in CI at once |
 | Hooks | pre-commit through `uvx` | pre-commit needs Python 3.11+, so it lives as a separate tool, not a project dependency |
