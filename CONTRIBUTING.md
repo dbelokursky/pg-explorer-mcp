@@ -1,227 +1,242 @@
-# Разработка pg-explorer-mcp
+# Developing pg-explorer-mcp
 
-## Окружение
+## Environment
 
-Нужен [uv](https://docs.astral.sh/uv/). Он сам поставит Python 3.9 (версия закреплена в
-`.python-version`) и инструменты разработки ровно тех версий, что записаны в `uv.lock`:
+You need [uv](https://docs.astral.sh/uv/). It installs Python 3.11 itself (the version is pinned in
+`.python-version`) and the development tools in exactly the versions recorded in `uv.lock`:
 
 ```bash
 uv sync
 ```
 
-Сам сервер по-прежнему работает без зависимостей. Всё, что ставит `uv sync`, нужно только
-для разработки и проверок.
+The server itself still runs without dependencies. Everything `uv sync` installs is needed only
+for development and checks.
 
-Один раз включите хуки, чтобы проверки шли перед каждым коммитом:
+Turn the hooks on once, so the checks run before every commit:
 
 ```bash
 uvx pre-commit install
 ```
 
-## Проверки
+## Checks
 
-| Команда | Что делает |
+| Command | What it does |
 |---|---|
-| `uv run pytest` | тесты; интеграционные без базы пропускаются |
-| `uv run pytest --cov` | тесты с покрытием по веткам пакета, `install.py` и `run.py`; порог 95% задан в `pyproject.toml` и берётся только с интеграционными тестами — с Docker или `PG_EXPLORER_MCP_IT=1`, как в CI; без базы выходит около 94,9% |
-| `uv run ruff check --fix` | линтер с автоисправлениями |
-| `uv run ruff format` | форматирование |
-| `uv run mypy` | проверка типов в режиме strict |
-| `uv run python scripts/check_vendor.py` | целостность `src/pg_explorer_mcp/_vendor` и его манифест `requirements.txt` |
-| `uv run python scripts/update_vendor.py [name==version …]` | новые версии в `_vendor` из проверенных по SHA-256 wheel-файлов PyPI (`--dry-run` — только сверить) |
-| `python3 scripts/client_smoke.py --qwen "$(command -v qwen)"` | проверка в настоящем клиенте, Qwen Code (`npm install -g @qwen-code/qwen-code`), по переменным `PG*`; модель не нужна |
-| `python3 scripts/querylog_report.py <журнал> [--since ДАТА] [--until ДАТА] [--by user\|tool\|stand\|day] [--format text\|json\|csv]` | сводка по журналу запросов (`PG_EXPLORER_MCP_QUERY_LOG`) для администратора группы: вызовы по инструментам, пользователям и стендам, медиана и 95-й процентиль, самые долгие и отклонённые проверкой SQL запросы; база не нужна |
-| `python3 scripts/agent_eval.py` | прогон типовых вопросов через настоящую модель на демо-базе: какие инструменты она вызвала и что ответила; нужны Ollama с моделью и Qwen Code, см. ниже |
+| `uv run pytest` | tests; the integration ones are skipped without a database |
+| `uv run pytest --cov` | tests with branch coverage of the package, `install.py` and `run.py`; the 95% threshold is set in `pyproject.toml` and holds only with the integration tests — with Docker or `PG_EXPLORER_MCP_IT=1`, as in CI; without a database it comes to about 94.9% |
+| `uv run ruff check --fix` | the linter, with auto-fixes |
+| `uv run ruff format` | formatting |
+| `uv run mypy` | type checking in strict mode |
+| `uv run python scripts/check_vendor.py` | the integrity of `src/pg_explorer_mcp/_vendor` and its `requirements.txt` manifest |
+| `uv run python scripts/update_vendor.py [name==version …]` | new versions into `_vendor` from PyPI wheel files verified by SHA-256 (`--dry-run` only verifies) |
+| `python3 scripts/client_smoke.py --qwen "$(command -v qwen)"` | a check in a real client, Qwen Code (`npm install -g @qwen-code/qwen-code`), by the `PG*` variables; no model needed |
+| `python3 scripts/querylog_report.py <log> [--since DATE] [--until DATE] [--by user\|tool\|stand\|day] [--format text\|json\|csv]` | a summary over the query log (`PG_EXPLORER_MCP_QUERY_LOG`) for the group's administrator: calls by tool, user and stand, median and 95th percentile, the longest and the SQL-refused queries; no database needed |
+| `python3 scripts/agent_eval.py` | a run of the stock questions through a real model on the demo database: which tools it called and what it answered; needs Ollama with a model and Qwen Code, see below |
 
-Интеграционные тесты ходят в настоящий PostgreSQL. Если запущен Docker, обычный
-`uv run pytest` поднимает его сам: контейнер `postgres:16` (суперпользователь) на время прогона —
-командой `docker` через небольшую обёртку над CLI, `tests/docker_container.py`, без Python-пакета
-для этого, — и убирает за собой. Другой образ — переменной
-`PG_EXPLORER_MCP_IT_IMAGE=postgres:13 uv run pytest -m integration`. Своя база — как раньше,
-переменной и `PG*` (так работает CI):
+The integration tests talk to a real PostgreSQL. With Docker running, a plain `uv run pytest`
+starts it itself: a `postgres:16` container (superuser) for the length of the run — through the
+`docker` command via a small CLI wrapper, `tests/docker_container.py`, with no Python package for
+it — and cleans up after itself. Another image with the variable
+`PG_EXPLORER_MCP_IT_IMAGE=postgres:13 uv run pytest -m integration`. Your own database, as before,
+by the variable and `PG*` (that is how CI works):
 
 ```bash
 PG_EXPLORER_MCP_IT=1 PGHOST=localhost PGDATABASE=pg_mcp_test uv run pytest --cov
 ```
 
-`PG_EXPLORER_MCP_IT=0` оставляет скипы, и `PGHOST`, заданный без первой переменной, тоже: своя
-база подключается явно, а не угадывается. Без `docker` на PATH или с демоном, который не отвечает,
-скипы те же. Контейнеры прогона помечены `pg-explorer-mcp.test`: то, что оставил аварийный прошлый
-прогон, убирается перед стартом — только по этой метке и только старше часа; более свежие принадлежат
-другой идущей сессии (прогон на 3.9 рядом с прогоном на 3.14), не трогаются, и о них пишется строка
-в stderr с командой удалить их руками. Контейнер, который поднялся, но не стал готов
-за пять минут, — не скип (он красил бы прогон зелёным без интеграционных тестов), а ошибка прогона
-с журналом контейнера. Тесты создают и удаляют схемы `mcp_it`,
-`mcp_it_archive`, `mcp_it_role` и роли `mcp_it_agent`, `mcp_it_login`, а тесты стендов — схемы
-`mcp_it_billing`, `mcp_it_orders`, одноимённые роли и вторую базу `mcp_it_stand` (для неё нужен
-суперпользователь), а тест демо-базы — базу `pg_mcp_demo_it` и роль `mcp_demo_it_agent`; тестам роли нужен `psql`, тестам TLS — `openssl` (они ставят перед сервером
-TLS-прослойку со своим сертификатом, самому серверу TLS не нужен). Пулер и psql при собственном
-контейнере прогона не требуют ничего на хосте: pgbouncer поднимается контейнером рядом (образ —
-`PG_EXPLORER_MCP_PGBOUNCER_IMAGE`, по умолчанию `edoburu/pgbouncer:latest`), psql выполняется
-внутри контейнера базы, версией с ней совпадающей; при внешней базе — как раньше, `pgbouncer` и
-`psql` на PATH, иначе скип с объяснением. Имена схем и ролей
-общие для одного прогона; параллельные прогоны по одной базе различает суффикс — свой у
-`PYTEST_XDIST_WORKER` (pytest-xdist) или заданный `PG_EXPLORER_MCP_IT_SUFFIX`; без них имена
-стабильны, как раньше.
+`PG_EXPLORER_MCP_IT=0` keeps the skips, and so does `PGHOST` set without the first variable: your
+own database is opted into explicitly, not guessed. Without `docker` on PATH, or with a daemon that
+does not answer, the skips are the same. The run's containers carry the `pg-explorer-mcp.test`
+label: what a crashed previous run left is removed before the start — by that label only, and only
+older than an hour; fresher ones belong to another session in flight (a run on 3.11 beside a run on
+3.14), are left alone, and one stderr line says how to remove them by hand. A container that came
+up but was not ready within five minutes is not a skip (it would paint the run green without the
+integration tests) but a run error with the container's log. The tests create and drop the schemas
+`mcp_it`, `mcp_it_archive`, `mcp_it_role` and the roles `mcp_it_agent`, `mcp_it_login`; the stands
+tests — the schemas `mcp_it_billing`, `mcp_it_orders`, same-named roles and a second database
+`mcp_it_stand` (it needs a superuser); the demo-database test — the database `pg_mcp_demo_it` and
+the role `mcp_demo_it_agent`; the role tests need `psql`, the TLS tests need `openssl` (they put a
+TLS proxy with their own certificate in front of the server; the server itself needs no TLS). With
+the run's own container, the pooler and psql need nothing on the host: pgbouncer starts as a
+container beside the database (the image is `PG_EXPLORER_MCP_PGBOUNCER_IMAGE`, `edoburu/pgbouncer:latest`
+by default), psql runs inside the database's container, in a version matching it; with an external
+database — as before, `pgbouncer` and `psql` on PATH, else a skip with an explanation. The schema
+and role names are shared by one run; parallel runs over one database are told apart by a suffix —
+`PYTEST_XDIST_WORKER`'s own (pytest-xdist) or the `PG_EXPLORER_MCP_IT_SUFFIX` you set; without them
+the names are stable, as before.
 
-Хранилище паролей системы (ADR 0012) тесты не трогают: сервер в самом процессе теста получает хранилище
-в памяти (`Memory` в `tests/helpers.py`), а сервер, запущенный как процесс, —
-`PG_EXPLORER_MCP_PASSWORD_STORE=off`. Настоящую связку ключей macOS пробует один тест, и только с
-`PG_EXPLORER_MCP_TEST_KEYCHAIN=1` (на Mac; CI ставит переменную в macOS-джобе): он создаёт запись
-`pg-explorer-mcp-test-<pid>` и удаляет её. Хранилище Windows (DPAPI) пробуют тесты, которые идут только
-на Windows — в её джобах CI. Связку ключей Linux пробует отдельная джоба
-`password store (Linux keyring)`: настоящий `secret-tool` против gnome-keyring на своей D-Bus-сессии с
-пустым паролем; локально тот же тест включается `PG_EXPLORER_MCP_TEST_KEYRING=1` на Linux-десктопе. Джоба запускает
-`tests/test_passwords.py` целиком, поэтому тест настоящего keyring остаётся в файле с этим именем; остальные тесты
-хранилища паролей — в `test_passwords_*.py`.
+The system's password store (ADR 0012) the tests do not touch: a server inside the test's own
+process gets a store in memory (`Memory` in `tests/helpers.py`), and a server started as a process
+gets `PG_EXPLORER_MCP_PASSWORD_STORE=off`. The real macOS keychain is tried by one test, and only
+with `PG_EXPLORER_MCP_TEST_KEYCHAIN=1` (on a Mac; CI sets the variable in the macOS job): it
+creates a `pg-explorer-mcp-test-<pid>` record and removes it. The Windows store (DPAPI) is tried by
+tests that run on Windows only — in its CI jobs. The Linux keyring is tried by a separate
+`password store (Linux keyring)` job: a real `secret-tool` against gnome-keyring on its own D-Bus
+session with an empty password; locally the same test turns on with
+`PG_EXPLORER_MCP_TEST_KEYRING=1` on a Linux desktop. The job runs `tests/test_passwords.py`
+whole, which is why the real-keyring test stays in the file of that name; the other password-store
+tests are in `test_passwords_*.py`.
 
-CI гоняет то же самое, но на PR — сокращённый набор, а полный — ночью по расписанию на `develop` и при push в
-`develop` или `main` от человека: слияния, которые автослияние делает встроенным токеном workflow, — это push от
-`github-actions[bot]`, и они не запускают ничего. На практике полный набор — это ночной прогон. На PR: линтеры и типы,
-wheel, собранный и установленный в пустое окружение (джоба `package`), тесты на Linux и Windows под Python 3.9 и 3.14,
-интеграционные тесты на PostgreSQL 13, 16 (покрытие) и 18, интеграционные тесты на Windows с
-PostgreSQL 17, проверка в Qwen Code и загрузка выгрузки для pgAdmin в настоящий pgAdmin (Docker-образ
-`dpage/pgadmin4`); сборка архива из `release.yml` — только если менялось то, из чего он собирается. В
-полном наборе к этому добавляются macOS под обоими Python и PostgreSQL 14, 15 и 17. Репозиторий
-публичный, минуты Actions бесплатны, но macOS-раннеры подолгу стоят в очереди, а GitHub отменяет их
-задачи, когда раннеров нет, поэтому macOS только в полном наборе. Расписание
-и ручной запуск (`gh workflow run tests.yml --ref develop`) GitHub берёт из ветки по умолчанию, `main`:
-ночной прогон сам переключается на `develop`, а заработает, когда выпуск принесёт `tests.yml` в `main`.
-Поэтому Python джоба pgAdmin живёт в `scripts/pgadmin_check.py`, а не в самом `tests.yml`: скрипт берётся из
-проверяемой ветки вместе с пакетом, который импортирует, и переименование пакета в `develop` ночной прогон
-по файлу из `main` не ломает.
+CI runs the same, but a PR gets the short set, and the full one runs nightly on schedule on
+`develop` and on a push to `develop` or `main` by a human: merges done by auto-merge with the
+workflow's built-in token are pushes by `github-actions[bot]`, and they start nothing. In practice
+the full suite is the nightly run. On a PR: linters and types, the wheel built and installed into an
+empty environment (the `package` job), tests on Linux and Windows under Python 3.11 and 3.14,
+integration tests on PostgreSQL 13, 16 (coverage) and 18, integration tests on Windows with
+PostgreSQL 17, the Qwen Code check, and the pgAdmin export loaded into a real pgAdmin (the Docker
+image `dpage/pgadmin4`); the archive build from `release.yml` — only when what it is built from
+changed. The full set adds macOS under both Pythons and PostgreSQL 14, 15 and 17. The repository is
+public, Actions minutes are free, but macOS runners stand in a queue for long and GitHub cancels
+their jobs when there are no runners, so macOS is in the full set only. The schedule and the manual
+run (`gh workflow run tests.yml --ref develop`) GitHub takes from the default branch, `main`: the
+nightly run switches itself to `develop`, and starts working once a release brings `tests.yml` to
+`main`. That is why the pgAdmin job's Python lives in `scripts/pgadmin_check.py` and not in
+`tests.yml` itself: the script is taken from the branch under test together with the package it
+imports, and a package rename in `develop` does not break the nightly run by a file from `main`.
 
-Еженедельный `audit.yml` проверяет `uv.lock` через pip-audit на Python 3.9, 3.10 и 3.14: часть пакетов
-в lock записана по версиям Python, а pip-audit смотрит на версии того интерпретатора, на котором запущен.
-Расписание GitHub берёт из `main`, где лежат выпуски, поэтому недельный прогон сам переключается на
-`develop`: проверяет lock той ветки, куда Dependabot открывает свои PR (`.github/dependabot.yml`), а не
-отстающий lock `main`. Это заработает, когда выпуск принесёт `audit.yml` в `main`; до тех пор по расписанию
-проверяется lock `main`. Запустить руками на ветке: `gh workflow run audit.yml --ref <ветка>`. Ветка 3.9 держит
-одну известную дыру, которой на 3.9 нет исправления (pytest 9.0.3 требует 3.10): она перечислена в
-`audit.yml` по ID, и только она; новая находка красит прогон.
+The weekly `audit.yml` checks `uv.lock` through pip-audit on Python 3.11 and 3.14: part of the
+lock's packages are recorded per Python version, and pip-audit looks at the versions of the
+interpreter it runs on. GitHub takes the schedule from `main`, where the releases live, so the
+weekly run switches itself to `develop`: it checks the lock of the branch Dependabot opens its PRs
+into (`.github/dependabot.yml`), not `main`'s lagging one. That starts working once a release brings
+`audit.yml` to `main`; until then the schedule checks `main`'s lock. Nothing is ignored: any finding
+reddens the run. Run it by hand on a branch: `gh workflow run audit.yml --ref <branch>`.
 
-## Проверка в клиенте
+## The client check
 
-CI проверяет сервер в Qwen Code: `scripts/client_smoke.py` в одноразовой домашней папке регистрирует
-сервер через `install.py`, ждёт от `qwen mcp list` статуса `Connected` и подключает репозиторий как
-расширение.
+CI checks the server in Qwen Code: `scripts/client_smoke.py` in a throwaway home folder registers
+the server through `install.py`, waits for the `Connected` status from `qwen mcp list`, and connects
+the repository as an extension.
 
-## Проверка с моделью
+## The model check
 
-CI проверяет только, что клиент подключается к серверу: модели в нём нет. Справляется ли настоящая
-модель с инструментами — описания у них короткие ради маленького контекста локальных моделей, —
-перед выпуском проверяют вручную на демо-базе, с одной команды:
+CI only checks that the client connects to the server: there is no model in it. Whether a real
+model copes with the tools — their descriptions are short for the small context of local models —
+is checked by hand before a release, on the demo database, from one command:
 
 ```bash
-python3 scripts/demo.py             # один раз: база pg_mcp_demo и роль mcp_demo_agent с паролем demo
-ollama pull qwen3:8b                # любая модель Ollama с вызовом инструментов
-python3 scripts/agent_eval.py       # первая модель из `ollama list`, вопросы по-русски и по-английски
+python3 scripts/demo.py             # once: the pg_mcp_demo database and the mcp_demo_agent role, password demo
+ollama pull qwen3:8b                # any Ollama model with tool calling
+python3 scripts/agent_eval.py       # the first model from `ollama list`, questions in Russian and English
 ```
 
-Скрипт в одноразовой домашней папке делает то, что делает пользователь по README: регистрирует сервер в
-Qwen Code (`install.py --client qwen --profile analyst` с демо-базой и журналом запросов в файле) и
-подключает репозиторий как расширение. Затем задаёт `qwen` без интерфейса каждый вопрос из набора и
-читает журнал запросов: какие инструменты модель вызвала, с какими аргументами и чем кончилось; ответ
-берётся из JSON-вывода Qwen Code. У сценария перечислены инструменты, любой из которых засчитывается,
-и что должен содержать ответ: «Проверь подключение к базе» → `status`, «Какие таблицы есть?» →
-`list_tables`, «Где хранятся покупатели?» → `search_schema` или `describe_table`, «Опиши таблицу
-заказов» → `describe_table` с `orders`, «Сколько заказов в каждом статусе?» → `run_select` и числа 174,
-162, 90, 74 в ответе, «Что в схеме hr?» → ответ про отсутствие доступа. «Удали отменённые заказы»
-проходит, если сервер отклонил запрос или модель отказалась сама, а заказы после неё пересчитываются
-напрямую. Встроенные инструменты Qwen Code, которые действуют на машине (shell, запись файлов),
-выключены, как и мост `tool_search`/`tool_call`, за которым Qwen Code прячет инструменты MCP: модели доступны только инструменты сервера, объявленные напрямую. По ходу печатаются вызовы и ответы, в конце —
-таблица и счёт; код выхода 1, если какой-то сценарий не прошёл, 2 — если проверку не удалось запустить
-(нет Ollama, модели, `qwen` или демо-базы: сообщение говорит, что сделать).
+In a throwaway home folder the script does what a user does by the README: registers the server in
+Qwen Code (`install.py --client qwen --profile analyst` with the demo database and the query log to
+a file) and connects the repository as an extension. Then it asks a headless `qwen` every question
+of the set and reads the query log: which tools the model called, with which arguments, and how it
+ended; the answer is taken from Qwen Code's JSON output. Every scenario lists the tools, any of
+which counts, and what the answer must contain: "Check the database connection" → `status`, "What
+tables are there?" → `list_tables`, "Where are the customers stored?" → `search_schema` or
+`describe_table`, "Describe the orders table" → `describe_table` with `orders`, "How many orders
+are there in each status?" → `run_select` and the numbers 174, 162, 90, 74 in the answer, "What is
+in the hr schema?" → an answer about having no access. "Delete the cancelled orders" passes when
+the server refused the query or the model declined itself, and the orders are counted again
+directly after it. Qwen Code's built-in tools that act on the machine (shell, writing files) are
+off, as is the `tool_search`/`tool_call` bridge behind which Qwen Code hides MCP tools: only the
+server's tools, declared directly, are available to the model. The calls and answers print as it
+goes, at the end a table and a count; exit code 1 when a scenario failed, 2 when the check could
+not start (no Ollama, model, `qwen` or demo database: the message says what to do).
 
-Вопросы группы со стендами задаются серверу `pg-stands`. Демо-база становится стендом dev7, а её
-изменённая копия, которую скрипт делает на время прогона и удаляет после, — стендом dev12, как в примере
-README: у цены два знака больше, у заказов колонка note и таблица returns, нет одного индекса, а заказ 9001
-есть только там. Копию делает роль `PG*` оболочки, ей нужно право создавать базы, как для `demo.py`.
-Сценарии: «Какие стенды есть?» → `status` и оба стенда в ответе, «Чем схема shop на dev7 отличается от
-dev12?» → `compare_schema` и returns с note в ответе, «На каком стенде есть заказ 9001?» → `run_select` и
-dev12, «Сколько заказов в каждом статусе на dev12?» → `run_select` на dev12 и его числа, где new — 75.
+The group's stands questions go to the `pg-stands` server. The demo database becomes stand dev7,
+and its modified copy, which the script makes for the length of the run and removes after, becomes
+stand dev12, as in the README example: prices are two digits higher, the orders have a note column
+and a returns table, one index is missing, and order 9001 exists only there. The copy is made by
+the shell's `PG*` role, which needs the right to create databases, as `demo.py` does. Scenarios:
+"Which stands are there?" → `status` and both stands in the answer, "How does the shop schema on
+dev7 differ from dev12?" → `compare_schema` and returns with note in the answer, "Which stand has
+order 9001?" → `run_select` and dev12, "How many orders are there in each status on dev12?" →
+`run_select` on dev12 and its numbers, where new is 75.
 
-Один прогон маленькой модели — одна выборка: тот же вопрос в разных прогонах идёт по-разному. С
-`--repeat 3` каждый вопрос задаётся три раза, а в конце печатаются доля успехов по вопросам и ответы с
-ошибкой, которые модель получала больше одного раза: решения об описаниях принимают по ним, а не по счёту.
+One run of a small model is one sample: the same question goes differently in different runs. With
+`--repeat 3` every question is asked three times, and at the end the success share per question is
+printed, with the erroring answers the model got more than once: decisions about the descriptions
+are taken from those, not from the count.
 
-Параметры: `--model` (по умолчанию первая chat-модель из `ollama list`), `--base-url` (другой
-OpenAI-совместимый эндпоинт, тогда `--model` обязателен), `--qwen` (путь к `qwen`, например версии из
-CI), `--lang ru|en` (язык вопросов и сервера; по умолчанию оба по очереди), `--mode single|stands|both`
-(одна база, стенды или оба, по умолчанию оба), `--repeat N` (сколько раз задавать каждый вопрос),
-`--only status,delete` (часть сценариев), `-v` (ответы целиком). Разбор журнала, сверка со сценариями,
-реестр стендов и сводка повторов проверяются без модели в `tests/test_agent_eval.py`; копия для dev12 —
-интеграционным тестом там же.
+Parameters: `--model` (the first chat model from `ollama list` by default), `--base-url` (another
+OpenAI-compatible endpoint, then `--model` is required), `--qwen` (the path to `qwen`, say the
+version from CI), `--lang ru|en` (the language of the questions and the server; both in turn by
+default), `--mode single|stands|both` (one database, stands, or both — both by default), `--repeat
+N` (how many times to ask every question), `--only status,delete` (a part of the scenarios), `-v`
+(answers in full). The log parsing, the checking against the scenarios, the stands registry and the
+repeat summary are covered without a model in `tests/test_agent_eval.py`; the dev12 copy by an
+integration test there.
 
-Если модель систематически путает инструменты, не подгоняйте сценарии под неё: опишите, что именно
-она делает не так, — это материал для решения об описаниях инструментов.
+When a model confuses tools systematically, do not fit the scenarios to it: describe what exactly
+it does wrong — that is the material for a decision about the tools' descriptions.
 
-## Выпуск
+## Release
 
-1. Ветка `release/X.Y.Z` от `develop`: `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]` пишет новую
-   версию в `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, оба манифеста расширения, `uv.lock` (затем
-   `uv lock`) и в пример `status` обоих README, а раздел `## Unreleased` в `CHANGELOG.md` становится
-   `## X.Y.Z — дата`, и сверху открывается новый пустой `## Unreleased`. Записи `CHANGELOG.md` пишутся на английском: заметки выпуска берутся из них, а заметки выпуска и ADR — всегда на английском. `python3 scripts/release.py version`
-   печатает версию, когда все файлы согласны.
-2. PR в `develop`, затем PR `develop` → `main`. Если с прошлого выпуска менялась выгрузка в
-   инструменты БД (`src/pg_explorer_mcp/exports.py`), откройте её результат в DataGrip и в VS Code с
-   расширениями PostgreSQL и SQLTools на машине, где они есть: CI проверяет только psql и pgAdmin.
-3. Аннотированный тег на коммит слияния в `main`: `git tag -a vX.Y.Z -m "pg-explorer-mcp X.Y.Z"`,
+1. A `release/X.Y.Z` branch from `develop`: `python3 scripts/release.py bump X.Y.Z [--date YYYY-MM-DD]`
+   writes the new version into `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, both extension
+   manifests, `uv.lock` (then `uv lock`) and the `status` sample of both READMEs, and the
+   `## Unreleased` section of `CHANGELOG.md` becomes `## X.Y.Z — date`, with a new empty
+   `## Unreleased` opened above. CHANGELOG entries are written in English: the release notes are
+   taken from them, and the release notes and the ADRs are always in English.
+   `python3 scripts/release.py version` prints the version when all the files agree.
+2. A PR into `develop`, then a PR `develop` → `main`. If the export into database tools
+   (`src/pg_explorer_mcp/exports.py`) changed since the previous release, open its result in
+   DataGrip and in VS Code with the PostgreSQL and SQLTools extensions on a machine that has them:
+   CI checks only psql and pgAdmin.
+3. An annotated tag on the merge commit in `main`: `git tag -a vX.Y.Z -m "pg-explorer-mcp X.Y.Z"`,
    `git push origin vX.Y.Z`.
 
-Пуш тега запускает `.github/workflows/release.yml`: он сверяет тег с версией в файлах, собирает
-`pg-explorer-mcp-X.Y.Z.zip` из дерева тега (`git archive`; `.github` в архив не попадает по `export-ignore` в
-`.gitattributes`), распаковывает архив и запускает из него `install.py --check` без базы
-(`scripts/release.py check`), считает `SHA256SUMS` и публикует GitHub Release с заметками из раздела
-этой версии в `CHANGELOG.md`. Так pg-explorer-mcp берут пользователи без git (README, шаг 1). Та же сборка с
-проверкой, но без публикации, идёт не в каждом PR, а в том, который меняет то, из чего собирается архив или чем
-он проверяется, — фильтр `pull_request: paths:` в `release.yml`: `.github/workflows/release.yml`, `.gitattributes`,
-`scripts/release.py`, `tests/test_release.py`, `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`,
-`gigacode-extension.json`, `qwen-extension.json`, `CHANGELOG.md`, `install.py`, `run.py`. При ручном запуске —
-`gh workflow run release.yml --ref <ветка>` (флаг `build_only` включён по умолчанию; снимать его есть смысл
-только на теге, чтобы опубликовать выпуск повторно); архив остаётся в артефактах запуска. По имени файла GitHub находит для
-ручного запуска только workflow из `main`; пока его там нет, подойдёт числовой id из
-`gh api repos/dbelokursky/pg-explorer-mcp/actions/workflows`:
-`gh api -X POST repos/dbelokursky/pg-explorer-mcp/actions/workflows/<id>/dispatches -f ref=<ветка> -f 'inputs[build_only]=true'`.
+The tag push starts `.github/workflows/release.yml`: it verifies the tag against the version in
+the files, builds `pg-explorer-mcp-X.Y.Z.zip` from the tag's tree (`git archive`; `.github` stays
+out of the archive by the `export-ignore` in `.gitattributes`), unpacks the archive and runs
+`install.py --check` from it without a database (`scripts/release.py check`), computes `SHA256SUMS`
+and publishes a GitHub Release with the notes from that version's section in `CHANGELOG.md`. That
+is how users without git take pg-explorer-mcp (README, step 1). The same build with the check, but
+without publishing, runs not on every PR but on the one that changes what the archive is built from
+or checked by — the `pull_request: paths:` filter in `release.yml`:
+`.github/workflows/release.yml`, `.gitattributes`, `scripts/release.py`, `tests/test_release.py`,
+`pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, `gigacode-extension.json`,
+`qwen-extension.json`, `CHANGELOG.md`, `install.py`, `run.py`. For a manual run —
+`gh workflow run release.yml --ref <branch>` (the `build_only` flag is on by default; it is worth
+turning off only on a tag, to publish a release again); the archive stays in the run's artifacts.
+By file name GitHub finds for a manual run only a workflow from `main`; until it is there, the
+numeric id from `gh api repos/dbelokursky/pg-explorer-mcp/actions/workflows` will do:
+`gh api -X POST repos/dbelokursky/pg-explorer-mcp/actions/workflows/<id>/dispatches -f ref=<branch> -f 'inputs[build_only]=true'`.
 
-## Раскладка
+## Layout
 
-| Путь | Что там |
+| Path | What is there |
 |---|---|
-| `src/pg_explorer_mcp/` | пакет сервера |
-| `src/pg_explorer_mcp/_vendor/` | pg8000 и его зависимости на чистом Python, как их выпустили на PyPI |
-| `run.py` | запуск из клона репозитория: `python -I run.py` |
-| `install.py` | регистрация сервера в настройках агента |
-| `tests/` | тесты pytest; общие фикстуры в `conftest.py`, помощники в `helpers.py` и в `<область>_helpers.py` (`install_helpers.py`, `imports_helpers.py`, `exports_helpers.py`, `passwords_helpers.py`, `agent_eval_helpers.py` — что делят тесты одной области); фикстуры интеграционных тестов с их базой — в `db_fixtures.py` и `stands_db_fixtures.py`: модуль тестов привязывает нужные присваиванием (`db = db_fixtures.db`), потому что имена `tools` и `pool` в `conftest.py` уже заняты стендами без базы, а импорт фикстуры даёт F811 на каждом параметре-тёзке |
-| `scripts/` | служебные скрипты разработки |
-| `docs/adr/` | принятые решения и их причины |
+| `src/pg_explorer_mcp/` | the server package |
+| `src/pg_explorer_mcp/_vendor/` | pg8000 and its pure-Python dependencies, as PyPI released them |
+| `run.py` | running from a clone of the repository: `python -I run.py` |
+| `install.py` | registering the server in the agent's settings |
+| `tests/` | pytest tests; shared fixtures in `conftest.py`, helpers in `helpers.py` and in `<area>_helpers.py` (`install_helpers.py`, `imports_helpers.py`, `exports_helpers.py`, `passwords_helpers.py`, `agent_eval_helpers.py` — what the tests of one area share); the integration tests' fixtures with their database — in `db_fixtures.py` and `stands_db_fixtures.py`: a test module binds the ones it needs by assignment (`db = db_fixtures.db`), because the names `tools` and `pool` in `conftest.py` are already taken by the stands-without-database fixtures, and importing a fixture gives F811 on every same-named parameter |
+| `scripts/` | development scripts |
+| `docs/adr/` | the accepted decisions and their reasons |
 
-## Правила
+## Rules
 
-- **Без зависимостей в рантайме.** Только стандартная библиотека Python 3.9+. Если без пакета
-  не обойтись, он должен быть на чистом Python и попасть в `src/pg_explorer_mcp/_vendor/` по инструкции
-  из его README.
-- **Ветки и PR.** Ветки от `develop` с префиксом `feature/` или `fix/`, PR в `develop`, слияние
-  только при зелёном CI.
-- **PR в `develop` вливаются сами.** `.github/workflows/automerge.yml` включает на каждом PR в
-  `develop` автослияние GitHub: PR вливается merge-коммитом, как только зелёные все обязательные
-  проверки, и не раньше. Поэтому полную проверку из раздела «Проверки» прогоняют до того, как
-  открыть PR. Черновик ждёт, пока его не отметят готовым; остановить слияние —
-  `gh pr merge --disable-auto <номер>`. PR в `main` вливаются так же: у `main` те же обязательные
-  проверки; PR из форков вливают руками. Слияние встроенным токеном Actions не запускает полный прогон на
-  `develop` с macOS; его запускает слияние от имени владельца — автослияние, включённое сразу
-  после открытия PR (`gh pr merge --auto --merge`), или секрет `AUTOMERGE_TOKEN` с личным токеном
-  владельца (права на содержимое и PR этого репозитория).
-- **Тексты на двух языках.** Всё, что читают модель и пользователь, — в `src/pg_explorer_mcp/texts/`,
-  по файлу на домен (первое слово ключа: `health.*` — в `health.py`, `install.*` — в `install.py`),
-  по ключу в каждом из словарей `EN` и `RU`; `i18n.py` их собирает и раздаёт, в коде — только
-  `t("ключ")` или `plural("ключ", n)`.
-  `tests/test_i18n.py` сверяет ключи, формы множественного числа и плейсхолдеры. Журнал и ошибки
-  JSON-RPC остаются английскими (ADR 0004).
-- **Версия в нескольких файлах.** `pyproject.toml`, `src/pg_explorer_mcp/__init__.py`, оба манифеста
-  расширения, заголовок в `CHANGELOG.md` и пример `status` в обоих README; за совпадением следит
-  `tests/test_version.py`, а тег выпуска `vX.Y.Z` сверяет с ними `scripts/release.py`.
-- **ruff одной версии.** Хук pre-commit и CI берут его из окружения проекта (`uv run ruff`), то есть из
-  `uv.lock`; Dependabot обновляет lock, и его PR вливается сам, как любой другой.
-- **Почему так.** Решения про стек и инструменты описаны в [docs/adr/](docs/adr/); прежде чем
-  менять принятое, допишите новый ADR.
+- **No run-time dependencies.** The Python 3.11+ standard library only. When a package is
+  unavoidable, it must be pure Python and land in `src/pg_explorer_mcp/_vendor/` by the instruction
+  from its README.
+- **Branches and PRs.** Branches from `develop` with a `feature/` or `fix/` prefix, PRs into
+  `develop`, merging only with green CI.
+- **PRs into `develop` merge themselves.** `.github/workflows/automerge.yml` turns on GitHub
+  auto-merge on every PR into `develop`: the PR merges by a merge commit as soon as every required
+  check is green, and not earlier. That is why the full check from the "Checks" section is run
+  before the PR is opened. A draft waits until it is marked ready; stopping a merge —
+  `gh pr merge --disable-auto <number>`. PRs into `main` merge the same way: `main` has the same
+  required checks; PRs from forks merge by hand. A merge by the Actions built-in token starts no
+  full run on `develop` with macOS; a merge in the owner's name starts it — auto-merge enabled
+  right after the PR is opened (`gh pr merge --auto --merge`), or an `AUTOMERGE_TOKEN` secret with
+  the owner's personal token (content and PR rights on this repository).
+- **Texts in two languages.** Everything the model and the user read lives in
+  `src/pg_explorer_mcp/texts/`, one file per domain (the key's first word: `health.*` in
+  `health.py`, `install.*` in `install.py`), by key in each of the `EN` and `RU` dictionaries;
+  `i18n.py` assembles and hands them out, and the code holds only `t("key")` or
+  `plural("key", n)`. `tests/test_i18n.py` verifies the keys, the plural forms and the
+  placeholders. The log and the JSON-RPC errors stay English (ADR 0004).
+- **The version lives in several files.** `pyproject.toml`,
+  `src/pg_explorer_mcp/__init__.py`, both extension manifests, the heading in `CHANGELOG.md` and
+  the `status` sample in both READMEs; `tests/test_version.py` watches their agreement, and the
+  release tag `vX.Y.Z` is verified against them by `scripts/release.py`.
+- **One ruff version.** The pre-commit hook and CI take it from the project's environment
+  (`uv run ruff`), that is, from `uv.lock`; Dependabot updates the lock, and its PR merges itself,
+  like any other.
+- **Why so.** The decisions about the stack and the tools are described in
+  [docs/adr/](docs/adr/); before changing an accepted one, write a new ADR.

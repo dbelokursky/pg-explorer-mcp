@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The developer documentation is in English too: CONTRIBUTING is translated (and caught up with
+  the current facts — the 3.11 floor, the audit without an ignore list), the `_vendor` README as
+  well (its package table was doubled by a hand repair after the pg8000 1.31.6 vendoring — now
+  single), and SECURITY keeps its English half alone, the Russian duplicate below it removed (the
+  Russian README remains the Russian entry). What stays Cyrillic on purpose: the Russian README,
+  quoted fragments of the server's Russian answers, and the eval scenarios' Russian questions.
 - Release notes and ADRs are now written in English. The notes of every published release have been edited to English as well, and the changelog — their source — is translated in full; quoted fragments of the server's Russian answers stay Russian, as quotes.
 
 ## 0.17.0 — 2026-12-20
