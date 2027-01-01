@@ -1,6 +1,6 @@
 # ADR 0001. Python with no external dependencies
 
-Status: accepted, 2026-10-22. Пол Python из решения переехал на 3.11 (ADR 0015); остальное в силе.
+Status: accepted, 2026-10-22. The Python floor of this decision moved to 3.11 (ADR 0015); everything else stands.
 
 ## Context
 

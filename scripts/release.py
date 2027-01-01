@@ -38,7 +38,7 @@ from pg_explorer_mcp.protocol import SUPPORTED_PROTOCOL_VERSIONS
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ("gigacode-extension.json", "qwen-extension.json")
 READMES = ("README.md", "README.ru.md")  # the status example in each names the version
-UNRELEASED = "## Не выпущено"
+UNRELEASED = "## Unreleased"
 # The archive unpacks into this folder whatever the version: an update replaces the folder, and the
 # path in the agent settings and the extension link stay valid. 0.8.0 renamed it once, from pg-mcp (ADR 0007).
 FOLDER = "pg-explorer-mcp"

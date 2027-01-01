@@ -34,7 +34,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked
@@ -81,7 +81,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
@@ -92,6 +92,24 @@ jobs:
           uv venv "$RUNNER_TEMP/venv" --python "${{ matrix.python }}"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
       - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/venv"
+
+  docker:
+    # What Glama builds: the image of the Dockerfile, started to answer the MCP handshake as a client that runs
+    # servers in containers does. The image was built nowhere in CI while Glama built it from the default branch
+    # and mailed the owner when it could not — twice, for a repository without a Dockerfile. The smoke is
+    # scripts/docker_smoke.py, not this file, as with the package job.
+    name: docker (image, MCP handshake)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+          persist-credentials: false  # no push follows
+      - run: docker info
+      - name: the image, built from the tree as Glama builds it from the default branch
+        run: docker build --tag pg-explorer-mcp:ci .
+      - run: python3 scripts/docker_smoke.py pg-explorer-mcp:ci
 
   unit:
     name: unit (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -111,7 +129,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
@@ -145,7 +163,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
       - run: npm install --global --no-audit --no-fund "@qwen-code/qwen-code@${QWEN_CODE_VERSION}"
@@ -167,7 +185,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
       - name: start PostgreSQL, keep its password where libpq looks on Windows
@@ -222,7 +240,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
@@ -262,7 +280,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked
@@ -288,7 +306,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
           persist-credentials: false  # no push follows
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked

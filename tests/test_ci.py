@@ -79,6 +79,14 @@ def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
     assert 'python: ["3.11", "3.14"]' in package  # the oldest and the newest Python the package is for
 
 
+def test_the_docker_job_builds_the_image_and_talks_to_it() -> None:
+    """Glama builds the repository's Dockerfile from the default branch and mails the owner when it cannot: the
+    image was built nowhere in CI, and a repository without a Dockerfile at all failed there twice."""
+    docker = job("docker")
+    for part in ("docker build --tag", "docker_smoke.py"):
+        assert part in docker, part
+
+
 def test_the_header_tells_whose_pushes_start_no_run() -> None:
     """The header promised a push run on every merge; the merges are the bot's, and GitHub starts none for them."""
     header = text("tests.yml").split("\non:", 1)[0]
@@ -92,7 +100,7 @@ def test_contributing_names_what_bring_the_archive_build_into_a_pull_request() -
     filters = text("release.yml").split("    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
     paths = re.findall(r"^      - (\S+)$", filters, flags=re.MULTILINE)
     assert paths, "release.yml filters its pull requests by no path: the paragraph says why it does"
-    release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Выпуск\n", 1)[1]
+    release = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("\n## Release\n", 1)[1]
     assert [path for path in paths if path not in release] == []
 
 

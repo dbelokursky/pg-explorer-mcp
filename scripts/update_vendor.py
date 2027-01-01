@@ -151,7 +151,7 @@ def write_manifest(path: Path, current: list[tuple[str, str]]) -> None:
     path.write_text("\n".join([*comments, *pins_]) + "\n", encoding="utf-8")
 
 
-TODO = "TODO: зачем"
+TODO = "TODO: why"
 
 
 def _row(wheel: Wheel, why: str) -> str:

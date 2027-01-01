@@ -1,6 +1,6 @@
 # ADR 0013. Python 3.9: how long
 
-Status: superseded by ADR 0015, 2026-12-20: триггер не наступил, решение принял владелец.
+Status: superseded by ADR 0015, 2026-12-20: the trigger had not come; the owner made the call.
 
 ## Context
 

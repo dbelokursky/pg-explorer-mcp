@@ -3,3 +3,6 @@
 src/pg_explorer_mcp/_vendor/** -text
 # The release archive (git archive in .github/workflows/release.yml) is for users: CI stays out of it.
 /.github export-ignore
+# The Dockerfile is for the hosts that build images (Glama's listing among them), not for the archive's users.
+/Dockerfile export-ignore
+/.dockerignore export-ignore

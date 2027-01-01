@@ -4,43 +4,26 @@ Status: accepted, 2026-12-19.
 
 ## Context
 
-«Какие запросы больше всего грузят базу?» — вопрос, на который db_health не отвечает: его проверки
-говорят о таблицах и индексах, не о запросах. Ответ живёт в `pg_stat_statements` — расширении,
-которое PostgreSQL держит наготове с нормализованными текстами запросов, числом вызовов и временем.
+"Which queries load the database the most?" is a question db_health does not answer: its checks speak of tables and indexes, not of queries. The answer lives in `pg_stat_statements` — an extension PostgreSQL keeps ready with normalized query texts, call counts and timings.
 
-Расширение не включено само собой: нужен `shared_preload_libraries` и перезапуск сервера, а грант
-на view — отдельное решение DBA. Тексты в нём — нормализованные (без литералов), но всё же работа
-чужих сессий: `pg_read_all_stats` и `pg_monitor` роль агента не получают и не должны (role.sql
-говорит об этом прямо). Показывать их по умолчанию — решение за владельцем входа, не за сервером.
+The extension is not on by itself: it needs `shared_preload_libraries` and a server restart, and a grant on the view is a DBA's separate decision. The texts in it are normalized (no literals) but still other sessions' work: the agent's role gets neither `pg_read_all_stats` nor `pg_monitor`, and should not (role.sql says so plainly). Showing them by default is the entry owner's decision, not the server's.
 
 ## Decision
 
-1. Тул `top_queries` — только в профиле **analyst** и только при `PG_EXPLORER_MCP_TOP_QUERIES=1`
-   (или true/yes/on) в окружении входа: профиль и флаг оба. Без флага тул не объявляется, и
-   `status` его не называет — как `run_saved_query` без queries.conf.
-2. Читает один view: `SELECT query, calls, total_exec_time, mean_exec_time, rows FROM
-   pg_stat_statements ORDER BY total_exec_time DESC LIMIT :limit`, лимит 1–20, по умолчанию 20.
-   Текст режется до 120 символов.
-3. Грант — из docs/role.sql, закомментированный: `GRANT SELECT ON pg_stat_statements` — сам view,
-   никогда `pg_monitor`. Свежий PostgreSQL даёт view чтение PUBLIC'у; грант нужен серверу, где его
-   отозвали. Включить расширение — работа DBA (`shared_preload_libraries`, `CREATE EXTENSION`),
-   не сервера.
-4. База без расширения (SQLSTATE 42P01) и роль без гранта (42501) отвечают внятным текстом — что
-   сделать и где про грант написано, — а не SQLSTATE.
-5. На сервере со стендами тул берёт один стенд: база стенда под логином его схемы.
+1. The `top_queries` tool is in the **analyst** profile only, and only with `PG_EXPLORER_MCP_TOP_QUERIES=1` (or true/yes/on) in the entry's environment: the profile and the flag, both. Without the flag the tool is not declared and `status` does not name it — like `run_saved_query` without queries.conf.
+2. It reads one view: `SELECT query, calls, total_exec_time, mean_exec_time, rows FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT :limit`, the limit 1–20, 20 by default. The text is cut to 120 characters.
+3. The grant comes from docs/role.sql, commented out: `GRANT SELECT ON pg_stat_statements` — the view itself, never `pg_monitor`. A fresh PostgreSQL grants the view to PUBLIC; the grant is for a server that revoked it. Enabling the extension is the DBA's work (`shared_preload_libraries`, `CREATE EXTENSION`), not the server's.
+4. A database without the extension (SQLSTATE 42P01) and a role without the grant (42501) are answered with a clear text — what to do and where the grant is written — not with a SQLSTATE.
+5. On a server with stands the tool takes one stand: the stand's database under its schema's login.
 
 ## Alternatives considered
 
-- **Всегда включён, при наличии гранта.** Грант решает DBA, но сама видимость тула в списке —
-  обещание модели; слово владельца входа честнее.
-- **pg_stat_activity.** Живые сессии на минуту, не нагрузка; тексты там не нормализованы.
-- **Fan-out по стендам, как у db_health.** Нагрузка одного стенда — вопрос про один стенд;
-  разовый опрос всех — обещание, которое живая статистика выполняет плохо.
+- **Always on when the grant exists.** The DBA decides the grant, but the tool's very visibility in the list is a promise to the model; the entry owner's word is more honest.
+- **pg_stat_activity.** Live sessions for a minute, not load; the texts there are not normalized.
+- **A fan-out over the stands, like db_health.** One stand's load is a question about one stand; a one-time poll of all of them is a promise live statistics keeps poorly.
 
 ## Consequences
 
-- `status` называет тул, только когда флаг включён; CHANGELOG и оба README описывают флаг и грант.
-- Тексты запросов попадают в ответы модели — и в журнал запросов, как любой вызов тула (ADR 0005
-  пишет аргументы; нормализованные литералов не держат).
-- Расширение включено не везде: тул отвечает текстом-инструкцией, и интеграционный тест полного
-  пути скипается там, где расширения нет (юнит-тесты покрывают обе деградации).
+- `status` names the tool only when the flag is on; the CHANGELOG and both READMEs describe the flag and the grant.
+- The query texts reach the model's answers — and the query log, as any tool call does (ADR 0005 writes the arguments; normalized ones hold no literals).
+- The extension is not enabled everywhere: the tool answers with an instruction, and the integration test of the full path is skipped where the extension is absent (the unit tests cover both degradations).

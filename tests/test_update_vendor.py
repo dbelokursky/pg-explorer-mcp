@@ -106,7 +106,7 @@ def test_update_replaces_the_folder_the_manifest_and_the_readme(tmp_path_factory
     assert (vendor / "demo" / "__init__.py").read_text() == "x = 2\n"
     assert update_vendor.pins(vendor / "requirements.txt") == [("demo", "2.0")]
     readme = (vendor / "README.md").read_text(encoding="utf-8")
-    assert "| demo | 2.0 | MIT | TODO: зачем |" in readme
+    assert "| demo | 2.0 | MIT | TODO: why |" in readme
     assert f"{digest}  demo-2.0-py3-none-any.whl" in readme
     assert "pg8000" not in readme.split("SHA-256")[1].split("```")[1]
     assert "| pg8000 |" not in readme
@@ -255,10 +255,10 @@ def test_main_says_what_it_removed_and_what_the_readme_still_owes(
     assert "removed six.py: no wheel brings it" in out
     assert "a package new to the README got a TODO for its why: finish the table" in out
     assert out[-1] == f"{vendor} matches its wheels"
-    assert "| demo | 1.0 | MIT | TODO: зачем |" in (vendor / "README.md").read_text(encoding="utf-8")
+    assert "| demo | 1.0 | MIT | TODO: why |" in (vendor / "README.md").read_text(encoding="utf-8")
     # The TODO is answered by hand; the next run has nothing to remove and nothing left to owe.
     readme = vendor / "README.md"
-    readme.write_text(readme.read_text(encoding="utf-8").replace("TODO: зачем", "the demo"), encoding="utf-8")
+    readme.write_text(readme.read_text(encoding="utf-8").replace("TODO: why", "the demo"), encoding="utf-8")
     assert update_vendor.main([]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"demo-1.0-py3-none-any.whl  {digest[:12]}",
