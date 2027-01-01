@@ -79,6 +79,14 @@ def test_the_package_job_builds_the_wheel_installs_it_and_talks_to_it() -> None:
     assert 'python: ["3.11", "3.14"]' in package  # the oldest and the newest Python the package is for
 
 
+def test_the_docker_job_builds_the_image_and_talks_to_it() -> None:
+    """Glama builds the repository's Dockerfile from the default branch and mails the owner when it cannot: the
+    image was built nowhere in CI, and a repository without a Dockerfile at all failed there twice."""
+    docker = job("docker")
+    for part in ("docker build --tag", "docker_smoke.py"):
+        assert part in docker, part
+
+
 def test_the_header_tells_whose_pushes_start_no_run() -> None:
     """The header promised a push run on every merge; the merges are the bot's, and GitHub starts none for them."""
     header = text("tests.yml").split("\non:", 1)[0]

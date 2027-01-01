@@ -93,6 +93,24 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
       - run: python3 scripts/package_smoke.py "$RUNNER_TEMP/venv"
 
+  docker:
+    # What Glama builds: the image of the Dockerfile, started to answer the MCP handshake as a client that runs
+    # servers in containers does. The image was built nowhere in CI while Glama built it from the default branch
+    # and mailed the owner when it could not — twice, for a repository without a Dockerfile. The smoke is
+    # scripts/docker_smoke.py, not this file, as with the package job.
+    name: docker (image, MCP handshake)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+          persist-credentials: false  # no push follows
+      - run: docker info
+      - name: the image, built from the tree as Glama builds it from the default branch
+        run: docker build --tag pg-explorer-mcp:ci .
+      - run: python3 scripts/docker_smoke.py pg-explorer-mcp:ci
+
   unit:
     name: unit (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}

@@ -1,0 +1,24 @@
+# The image carries the installed package alone. The wheel is built from pyproject.toml, README.md, LICENSE,
+# THIRD_PARTY_NOTICES.md and src/ of the checkout; the rest of the tree stays out of the build context, so a
+# build sends less and a change in tests or docs does not rebuild the image's layers.
+.git
+.github
+.venv
+**/__pycache__
+**/*.py[cod]
+.coverage
+.coverage.*
+coverage.xml
+htmlcov
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.hypothesis
+dist
+build
+*.egg-info
+.DS_Store
+*.bak-*
+tests
+docs
+commands
