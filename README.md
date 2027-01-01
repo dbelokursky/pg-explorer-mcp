@@ -24,6 +24,7 @@ English or Russian.
 - [Quick start](#quick-start)
 - [Try it on the demo database](#try-it-on-the-demo-database)
 - [Installation step by step](#installation-step-by-step)
+- [Docker image](#docker-image)
 - [Usage](#usage)
 - [Catalog diagnostics](#catalog-diagnostics)
 - [Many stands](#many-stands)
@@ -301,6 +302,23 @@ drawing a data model and saving it next to the project.
 
 Restart the agent so it starts the server with the new settings, and ask: "Check the database
 connection". The agent calls `status` and tells you what it says.
+
+## Docker image
+
+The repository's `Dockerfile` builds the server into an image, for the clients and directories that start MCP
+servers in containers; the [Glama listing](https://glama.ai/mcp/servers/dbelokursky/pg-explorer-mcp) builds it
+and starts the container to list the tools.
+
+```bash
+docker build -t pg-explorer-mcp .
+docker run -i --rm -e PGHOST=db.example.com -e PGDATABASE=app -e PGUSER=mcp_agent -e PGPASSWORD=… pg-explorer-mcp
+```
+
+The container speaks MCP on its stdin and stdout, as the command does: a client starts it with `docker run -i`
+and passes the `PG*` variables of its own with `-e`. A container has no
+[password store](#4-the-password-goes-into-the-password-store), so the password goes in as `PGPASSWORD` or in a
+password file mounted at `/home/mcp/.pgpass`. The image is Debian with Python 3.13, runs as the user `mcp`,
+needs no port, and has no `HEALTHCHECK` to wait for.
 
 ## Usage
 

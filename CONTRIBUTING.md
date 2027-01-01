@@ -30,6 +30,7 @@ uvx pre-commit install
 | `uv run python scripts/check_vendor.py` | the integrity of `src/pg_explorer_mcp/_vendor` and its `requirements.txt` manifest |
 | `uv run python scripts/update_vendor.py [name==version …]` | new versions into `_vendor` from PyPI wheel files verified by SHA-256 (`--dry-run` only verifies) |
 | `python3 scripts/client_smoke.py --qwen "$(command -v qwen)"` | a check in a real client, Qwen Code (`npm install -g @qwen-code/qwen-code`), by the `PG*` variables; no model needed |
+| `python3 scripts/docker_smoke.py <image>` | the image of the `Dockerfile`, built by hand (`docker build -t <image> .`), started with `docker run -i --rm` and asked for the MCP handshake: what Glama's listing does with the default branch; no database needed |
 | `python3 scripts/querylog_report.py <log> [--since DATE] [--until DATE] [--by user\|tool\|stand\|day] [--format text\|json\|csv]` | a summary over the query log (`PG_EXPLORER_MCP_QUERY_LOG`) for the group's administrator: calls by tool, user and stand, median and 95th percentile, the longest and the SQL-refused queries; no database needed |
 | `python3 scripts/agent_eval.py` | a run of the stock questions through a real model on the demo database: which tools it called and what it answered; needs Ollama with a model and Qwen Code, see below |
 
@@ -81,7 +82,8 @@ CI runs the same, but a PR gets the short set, and the full one runs nightly on 
 `develop` and on a push to `develop` or `main` by a human: merges done by auto-merge with the
 workflow's built-in token are pushes by `github-actions[bot]`, and they start nothing. In practice
 the full suite is the nightly run. On a PR: linters and types, the wheel built and installed into an
-empty environment (the `package` job), tests on Linux and Windows under Python 3.11 and 3.14,
+empty environment (the `package` job), the Docker image built and its container asked for the MCP handshake
+(the `docker` job), tests on Linux and Windows under Python 3.11 and 3.14,
 integration tests on PostgreSQL 13, 16 (coverage) and 18, integration tests on Windows with
 PostgreSQL 17, the Qwen Code check, and the pgAdmin export loaded into a real pgAdmin (the Docker
 image `dpage/pgadmin4`); the archive build from `release.yml` — only when what it is built from
@@ -204,6 +206,7 @@ numeric id from `gh api repos/dbelokursky/pg-explorer-mcp/actions/workflows` wil
 | `src/pg_explorer_mcp/` | the server package |
 | `src/pg_explorer_mcp/_vendor/` | pg8000 and its pure-Python dependencies, as PyPI released them |
 | `run.py` | running from a clone of the repository: `python -I run.py` |
+| `Dockerfile`, `.dockerignore` | the image for the clients and directories that start servers in containers: the wheel in a venv on `python:3.13-slim`, MCP on stdin and stdout (README, "Docker image") |
 | `install.py` | registering the server in the agent's settings |
 | `tests/` | pytest tests; shared fixtures in `conftest.py`, helpers in `helpers.py` and in `<area>_helpers.py` (`install_helpers.py`, `imports_helpers.py`, `exports_helpers.py`, `passwords_helpers.py`, `agent_eval_helpers.py` — what the tests of one area share); the integration tests' fixtures with their database — in `db_fixtures.py` and `stands_db_fixtures.py`: a test module binds the ones it needs by assignment (`db = db_fixtures.db`), because the names `tools` and `pool` in `conftest.py` are already taken by the stands-without-database fixtures, and importing a fixture gives F811 on every same-named parameter |
 | `scripts/` | development scripts |

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A `Dockerfile`, and the image is checked in CI. Glama's listing builds the Dockerfile of the default branch
+  and starts the container to list the tools — and the repository had none, so its build test failed twice
+  on 2026-12-20 and mailed the owner each time. The image is the wheel installed into a venv on
+  `python:3.13-slim` (nothing is compiled: the driver is vendored and pure Python), runs as a user of its
+  own and speaks MCP on stdin and stdout with the `PG*` variables given to the container — `PGPASSWORD` or a
+  mounted password file, since a container has no password store; no `HEALTHCHECK`, nothing listens on a port.
+  The `docker` job of tests.yml builds the image and `scripts/docker_smoke.py` sends it the handshake, so a
+  Dockerfile that stops building is found by CI and not by mail. README: the section "Docker image" in both
+  languages; `.dockerignore` keeps tests and docs out of the build context, and `.gitattributes` keeps the
+  two files out of the release archive.
+
 - The developer documentation is in English too: CONTRIBUTING is translated (and caught up with
   the current facts — the 3.11 floor, the audit without an ignore list), the `_vendor` README as
   well (its package table was doubled by a hand repair after the pg8000 1.31.6 vendoring — now
