@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.18.0 — 2027-01-02
+
 - A `Dockerfile`, and the image is checked in CI. Glama's listing builds the Dockerfile of the default branch
   and starts the container to list the tools — and the repository had none, so its build test failed twice
   on 2026-12-20 and mailed the owner each time. The image is the wheel installed into a venv on
