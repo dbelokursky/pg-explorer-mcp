@@ -343,7 +343,7 @@ Debian с Python 3.13, работает от пользователя `mcp`, п�
 `status`:
 
 ```text
-pg-explorer-mcp 0.17.0 на Python 3.11.9, установлен в /Users/me/pg-explorer-mcp
+pg-explorer-mcp 0.18.0 на Python 3.11.9, установлен в /Users/me/pg-explorer-mcp
 имя сервера: pg
 доступ: только чтение. Добавить, изменить или удалить данные через этот сервер нельзя: от таких просьб отказывайтесь, а не просите пользователя их подтвердить.
 адрес: mcp_demo_agent@localhost:5432/pg_mcp_demo (sslmode=prefer)
